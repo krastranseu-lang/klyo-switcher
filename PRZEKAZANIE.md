@@ -7,7 +7,7 @@ zabrania przechwytywania klawiszy i sterowania cudzymi oknami).
 
 ## 1. GDZIE JEST KOD — czytaj to najpierw
 
-**Źródłem prawdy jest GitHub: `krastranseu-lang/klyo-switcher`** (publiczne, 19 plików Swift).
+**Źródłem prawdy jest GitHub: `krastranseu-lang/klyo-switcher`** (publiczne, od 1.57: 48 plików Swift).
 
 ⚠️ **Na ex44 leży `/data/klyo/klyo-switcher/src/` i jest STARSZY** (15 plików — brakuje
 `Schowek.swift`, `SchowekOkno.swift`, `Uprawnienia.swift`, `Spaces.swift` w aktualnej
@@ -39,13 +39,14 @@ gh api -X PUT repos/krastranseu-lang/klyo-switcher/contents/src/Sources/PLIK.swi
 
 ## 2. JAK SIĘ BUDUJE — Swift kompiluje się tylko na macOS
 
-Nie mamy Maca. Kompiluje **GitHub Actions na `macos-15`**.
+Kompiluje **GitHub Actions na `macos-15`** albo Mac z pełnym Xcode. Na Macu, na którym ktoś
+pracuje, budować tylko w tle i na oszczędnych rdzeniach (`taskpolicy -b`, najwyżej 2 zadania).
 
 | Przepis | Do czego |
 |---|---|
 | `wydanie.yml` | buduje uniwersalną binarkę (arm64 + x86_64), rysuje ikonę, pakuje **bez podpisu** |
 | `dmg.yml` | składa obraz instalacyjny z okna: tło, strzałka, ikony na miejscach |
-| `sprawdz-aktualizacje.yml` | sprawdzian aktualizacji na żywym macOS + 2 próby negatywne |
+| `sprawdz-aktualizacje.yml` | sprawdzian aktualizacji na żywym macOS + 2 próby negatywne; wejście `maszyna`: `macos-15`, `macos-15-intel`, `macos-26` |
 | `sprawdz-obraz.yml` | otwiera obraz, ocenia Gatekeeperem, przeciąga i **uruchamia** program |
 
 Budowanie rusza samo po zmianie w `src/**`. Wersję bierze z `src/Sources/Info.plist`
@@ -164,32 +165,34 @@ ssh root@10.10.0.18 '/data/klyo/klyo-switcher/wydanie/sprawdz-pobieranie.sh'
 
 ## 6. CO JEST NIEDOKOŃCZONE — zadanie dla następnego
 
-### Zmiana biurka przy wyborze okna (główna otwarta sprawa)
+### Zmiana biurka przy wyborze okna: działa (1.57)
 
-Stan: program **poprawnie rozpoznaje** okna na innych biurkach (raport z 1.27.0
-pokazał `biurko 2: 7 · biurko 3: 6`), ale **nie ma dowodu**, że samo przełączenie
-działa — w żadnym zarejestrowanym wyborze użytkownik nie trafił w kartę z innego
-biurka (zawsze `biurko okna == biezace`, `decyzja: to samo biurko`).
+W prawdziwym użyciu przejście na okno z innego biurka trwa ok. 320 ms (na 1.56 mediana 643 ms),
+na tym samym biurku ok. 31 ms (na 1.56 mediana 165 ms). Skąd różnica:
+- podsłuch klawiatury ma własny wątek (`Hotkeys.swift`), więc zajęty program nie zatrzymuje klawiszy;
+- spis okien powstaje w tle (`SpisAX.swift`), a nie w chwili naciśnięcia ⌘ Tab;
+- każde przełączenie jest numerowanym zleceniem (`Wierzch.swift`): nowsze unieważnia starsze, więc
+  dwa szybkie ⌘ Tab nie wyciągają okien na przemian;
+- wynik każdego przełączenia (udane albo nie, czas, liczba prób) zapisuje dziennik
+  `~/Library/Logs/Klyo Switcher/dziennik.log`. Od niego zaczynaj każde „dziwnie działa”.
 
-Zrobione dotąd:
-- `_SLPSSetFrontProcessWithOptions` z trybem `userGenerated` (0x200) — jak AltTab;
-- brak zapasowego `NSRunningApplication.activate()` przy przeskoku (potrafi **cofnąć**
-  przełączenie);
-- `SLSSpaceSetFrontPSN` przywraca stan biurka źródłowego (inaczej po powrocie wyskakuje
-  nasze okno zamiast tamtego);
-- zapasowe przejście **Ctrl+strzałka**, gdy WindowServer odmówi (ten sam skrót, co gest
-  trzema palcami);
-- wykrywanie biurka **dwiema drogami**: SkyLight oraz obecność okna wśród widocznych
-  na ekranie (druga nie zależy od prywatnych funkcji).
+Zasady, których nie wolno zgubić (`Wierzch.swift`, `Spaces.swift`):
+- **przenosimy człowieka, nigdy okno**: decyzja właściciela po wersji, która porozrzucała mu okna po biurkach;
+- przejście wykonuje sam macOS swoim skrótem „Przełącz na Biurko N” (`SkrotyBiurekSystemu`); biurka bez
+  numeru (pełny ekran) przełącza WindowServer: `_SLPSSetFrontProcessWithOptions` z trybem 0x200, jak AltTab;
+- okna z innego biurka nie dotykamy, dopóki system nie potwierdzi, że tam jesteśmy, bo podniesione
+  wcześniej przychodzi do nas; dlatego zwykła aktywacja programu jest dopiero trzecią próbą (po 1,1 s);
+- po przejściu `SLSSpaceSetFrontPSN` oddaje poprzedniemu biurku jego program na wierzchu, inaczej po
+  powrocie czeka tam nasze okno;
+- wynik sprawdzamy po numerze okna co 25 ms, nigdy nie zakładamy, że się udało.
 
-**Następny krok:** poprosić użytkownika, żeby przytrzymał ⌘, doszedł Tabem do karty
-z plakietką „Biurko 2"/„Biurko 3" i dopiero puścił, a potem przysłał raport
-(Ustawienia → Ogólne → Biurka → **„Skopiuj raport o biurkach"**). Dopiero wpis
-`decyzja: PRZESKOK` powie, czy mechanizm działa.
+### Schowek (1.57)
+Historia po lewej, ulubione zawsze widoczne po prawej. Pliki są szyfrowane i leżą w `schowek/v2`,
+stare przechodzą same i znikają po 7 dniach. Wpisy wyglądające na hasła i klucze znikają po godzinie: celowo.
 
-Drobiazg do zbadania: w raporcie **31 okien ma położenie „nieznane"** — SkyLight nie
-przypisuje im biurka. Prawdopodobnie okna pomocnicze bez przypisanej przestrzeni;
-nie wygląda na przyczynę usterki, ale nikt tego nie potwierdził.
+### Podgląd okna na telefonie (`Pilot*.swift`)
+Część na Maca jest w programie, ale widać ją dopiero po włączeniu
+(`defaults write pl.klyo.switcher telefon -bool YES`), bo aplikacji na telefon nie ma jeszcze publicznie.
 
 ### Mniejsze
 - `gry.klyo.pl/projekty/klyo-switcher/` zwraca 404 — portal gier prowadzi inny agent,
