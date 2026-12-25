@@ -141,7 +141,7 @@ enum ZrodloAkcji {
             let pid = okno.pid
             wynik.append(AkcjaSzybka(
                 id: "wycisz:\(pid)",
-                tytul: wyciszony ? "Przywróć dźwięk — \(okno.subtitle)" : "Wycisz — \(okno.subtitle)",
+                tytul: wyciszony ? "Przywróć dźwięk: \(okno.subtitle)" : "Wycisz: \(okno.subtitle)",
                 podtytul: wyciszony ? "Ten program jest wyciszony" : "Wycisza tylko ten program",
                 ikona: okno.icon,
                 rodzaj: .polecenie { GlosnoscAplikacji.przelaczWyciszenie(pid: pid) },

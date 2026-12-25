@@ -12,7 +12,7 @@ import SwiftUI
 
 /// Co program pokazuje, gdy kursor stanie na karcie.
 enum TrybPodgladu: String, CaseIterable, Identifiable {
-    /// Duzy, ostry zrzut okna na srodku panelu - da sie przeczytac tresc strony.
+    /// Duzy, ostry zrzut wybranego okna obok listy - da sie przeczytac tresc strony.
     case duzy
     /// Sama karta rosnie pod kursorem. Mniej zaslania, ale tresci nie przeczytasz.
     case powiekszenie
@@ -31,7 +31,7 @@ enum TrybPodgladu: String, CaseIterable, Identifiable {
 
     var opis: String {
         switch self {
-        case .duzy: return "Okno pod kursorem pokazuje się duże, na środku — widać treść strony."
+        case .duzy: return "Wybrane okno widać duże obok listy, więc da się przeczytać jego treść."
         case .powiekszenie: return "Karta pod kursorem lekko rośnie. Nic nie zasłania listy."
         case .brak: return "Lista stoi nieruchomo. Najlżejsze dla starszych Maców."
         }
@@ -51,7 +51,7 @@ private struct RysunekWariantu: View {
             VStack(spacing: 5) {
                 ForEach(0..<2, id: \.self) { rzad in
                     HStack(spacing: 5) {
-                        ForEach(0..<3, id: \.self) { kolumna in
+                        ForEach(0..<(tryb == .duzy ? 1 : 3), id: \.self) { kolumna in
                             let podKursorem = (rzad == 0 && kolumna == 1)
                             RoundedRectangle(cornerRadius: 3, style: .continuous)
                                 .fill(podKursorem && tryb == .powiekszenie
@@ -63,7 +63,8 @@ private struct RysunekWariantu: View {
                     }
                 }
             }
-            // Wariant „duzy": prostokat podgladu na wierzchu, z paskiem tytulu.
+            .offset(x: tryb == .duzy ? -34 : 0)
+            // Wariant „duzy": podglad stoi obok kart, nigdy na nich.
             if tryb == .duzy {
                 VStack(alignment: .leading, spacing: 3) {
                     RoundedRectangle(cornerRadius: 3, style: .continuous)
@@ -82,7 +83,7 @@ private struct RysunekWariantu: View {
                     RoundedRectangle(cornerRadius: 7, style: .continuous)
                         .strokeBorder(Barwy.obramowanie, lineWidth: 1)
                 )
-                .shadow(color: Color.black.opacity(0.25), radius: 6, y: 2)
+                .offset(x: 16)
             }
             // Wariant „brak": kursor stoi, nic sie nie zmienia - pokazujemy sam kursor.
             if tryb == .brak {
@@ -187,7 +188,7 @@ struct WyborSzybkichAkcji: View {
             .disabled(!wlaczone)
             .opacity(wlaczone ? 1 : 0.4)
 
-            Text("Sam przytrzymany klawisz otwiera panel. Użyty razem z innym klawiszem działa jak zwykle — ⌃⇥ i ⌃1…9 zostają nietknięte.")
+            Text("Sam przytrzymany klawisz otwiera panel. Użyty razem z innym klawiszem działa jak zwykle, a ⌃⇥ i ⌃1…9 zostają nietknięte.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -257,8 +258,8 @@ struct WyborOkresuHistorii: View {
                 }
             }
             Text(dni == 0
-                 ? "Wpisy zostają, dopóki nie wypchną ich nowsze. Przypięte zostają zawsze."
-                 : "Wpisy starsze niż \(dni) dni znikają same. Przypięte zostają zawsze.")
+                 ? "Wpisy zostają, dopóki nie wypchną ich nowsze. Ulubione zostają zawsze."
+                 : "Wpisy starsze niż \(dni) dni znikają same. Ulubione zostają zawsze.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)

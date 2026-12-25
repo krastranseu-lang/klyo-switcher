@@ -91,7 +91,7 @@ final class TorDzwieku {
         // 1. Przechwycenie z wyciszeniem oryginalu. Bez `.muted` slychac by bylo
         //    dwa razy: raz od programu, raz z naszego toru.
         let opis = CATapDescription(stereoMixdownOfProcesses: obiekty)
-        opis.name = "Klyo Switcher — \(NSRunningApplication(processIdentifier: pid)?.localizedName ?? "program")"
+        opis.name = "Klyo Switcher: \(NSRunningApplication(processIdentifier: pid)?.localizedName ?? "program")"
         opis.uuid = UUID()
         opis.isPrivate = true
         opis.muteBehavior = CATapMuteBehavior.mutedWhenTapped
@@ -110,7 +110,7 @@ final class TorDzwieku {
         //    z drugiej prawdziwe wyjscie. Prywatne znaczy, ze nie pojawi sie na
         //    liscie urzadzen w Ustawieniach - nikt go nie wybierze przez pomylke.
         let opisAgregatu: [String: Any] = [
-            Klucz.nazwa: "Klyo Switcher — mikser",
+            Klucz.nazwa: "Klyo Switcher: mikser",
             Klucz.uidAgregatu: "pl.klyo.switcher.mikser.\(pid).\(UUID().uuidString)",
             Klucz.glowne: wyjscieUID,
             Klucz.prywatne: true,

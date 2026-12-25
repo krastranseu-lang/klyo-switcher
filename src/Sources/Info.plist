@@ -4,39 +4,45 @@
 <dict>
 	<key>CFBundleDevelopmentRegion</key>
 	<string>pl</string>
+	<key>CFBundleDisplayName</key>
+	<string>Klyo Switcher</string>
 	<key>CFBundleExecutable</key>
 	<string>KlyoSwitcher</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
 	<string>pl.klyo.switcher</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
 	<string>Klyo Switcher</string>
-	<key>CFBundleDisplayName</key>
-	<string>Klyo Switcher</string>
-	<key>CFBundleIconFile</key>
-	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
-	<key>NSAudioCaptureUsageDescription</key>
-	<string>Klyo Switcher używa przechwytywania dźwięku wyłącznie po to, żeby wyciszyć wskazany przez Ciebie program. Dźwięk nie jest nagrywany ani nigdzie wysyłany.</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.56.0</string>
+	<string>1.57.1</string>
 	<key>CFBundleVersion</key>
-	<string>77</string>
+	<string>79</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAccessibilityUsageDescription</key>
+	<string>Klyo Switcher potrzebuje dostępu do Accessibility API, aby wypisać otwarte okna i przełączyć się na wybrane.</string>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>Klyo Switcher odczytuje tytuły otwartych kart w przeglądarkach, aby pokazać je na liście przełączania okien.</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>Klyo Switcher używa przechwytywania dźwięku wyłącznie po to, żeby wyciszyć wskazany przez Ciebie program. Dźwięk nie jest nagrywany ani nigdzie wysyłany.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_klyopilot._tcp</string>
+	</array>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Klyo Switcher czeka w domowej sieci na Twój sparowany telefon, żeby pokazać na nim wybrane okno.</string>
 	<key>NSSupportsAutomaticTermination</key>
 	<false/>
 	<key>NSSupportsSuddenTermination</key>
 	<false/>
-	<key>NSAppleEventsUsageDescription</key>
-	<string>Klyo Switcher odczytuje tytuły otwartych kart w przeglądarkach, aby pokazać je na liście przełączania okien.</string>
-	<key>NSAccessibilityUsageDescription</key>
-	<string>Klyo Switcher potrzebuje dostępu do Accessibility API, aby wypisać otwarte okna i przełączyć się na wybrane.</string>
 </dict>
 </plist>

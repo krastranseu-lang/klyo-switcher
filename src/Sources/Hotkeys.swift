@@ -1,5 +1,7 @@
 import AppKit
+import Carbon.HIToolbox
 import CoreGraphics
+import os
 
 enum ArrowDirection {
     case left
@@ -8,15 +10,32 @@ enum ArrowDirection {
     case down
 }
 
+/// Jedno nacisniecie ⌘⇥ albo ⌘`.
+struct KrokListy {
+    let doPrzodu: Bool
+    /// Klawisz jest trzymany, a nie nacisniety od nowa. Lista staje wtedy na koncu
+    /// zamiast zawijac sie w kolko - inaczej nie da sie w nic trafic.
+    let trzymany: Bool
+    /// Tylko okna programu, w ktorym czlowiek wlasnie pracuje.
+    let tylkoProgram: Bool
+}
+
 /// Globalny podsluch klawiatury na poziomie HID. Wpiety na poczatku lancucha zdarzen,
 /// dzieki czemu przechwytuje ⌘+Tab zanim zobaczy je Dock i pokaze systemowy przelacznik.
 /// Jeden tap obsluguje wszystkie skroty aplikacji - przelacznik, zrzut ekranu
 /// i skroty do aplikacji - zeby system nie musial utrzymywac kilku podsluchow.
 ///
-/// Niezmiennik: callback podsluchu wraca w mikrosekundach. System wylacza podsluch,
-/// ktory nie odpowiada na czas (`tapDisabledByTimeout`), a wtedy ginie zwolnienie
-/// modyfikatora - dlatego zadna praca (spis okien, rozmowa z aplikacja) nie dzieje sie
-/// tutaj, tylko w kontrolerze, po powrocie z callbacku.
+/// PODSLUCH MA WLASNY WATEK. Do 1.56 siedzial w glownej petli, tej samej, w ktorej
+/// program pytal cudze aplikacje o ich okna. Kazde takie pytanie wstrzymywalo wtedy
+/// klawiature CALEGO Maca: system czeka na odpowiedz podsluchu, zanim odda klawisz
+/// komukolwiek. Zmierzone 25.12.2026 na dzienniku wlasciciela: zbieranie okien trwalo
+/// zwykle 111 ms, co dziesiaty raz ponad 230 ms, a raz 592 ms. Tyle stala klawiatura.
+///
+/// Dwie zasady, ktore z tego wynikaja:
+///   1. `handle` czyta wylacznie `Stan` spod zamka - zadnego modelu, okna ani UserDefaults,
+///   2. kazde dzialanie idzie do glownej kolejki przez `wykonaj` i zachowuje KOLEJNOSC
+///      klawiszy: ⌘⇥ i puszczenie ⌘ zawsze dochodza w tej samej kolejnosci, w ktorej
+///      nacisnal je czlowiek, nawet gdy glowny watek byl akurat zajety.
 final class HotkeyRouter {
     enum Key {
         static let tab: Int64 = 48
@@ -34,85 +53,131 @@ final class HotkeyRouter {
         static let v: Int64 = 9
         static let d: Int64 = 2
         static let m: Int64 = 46
+        static let p: Int64 = 35
+        static let c: Int64 = 8
+        static let x: Int64 = 7
     }
 
     /// Klawisze 1…9 w gornym rzedzie - skok do pozycji na liscie.
-    private static let digitKeys: [Int64: Int] = [
+    static let digitKeys: [Int64: Int] = [
         18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 22: 6, 26: 7, 28: 8, 25: 9
     ]
+
+    // MARK: - Dzialania (wolane zawsze na glownym watku)
 
     /// Litera dopisana do szukanej frazy podczas otwartej listy.
     var onSzukaj: ((String) -> Void)?
     /// Skasowanie ostatniego znaku frazy (klawisz cofania).
     var onKasujZnak: (() -> Void)?
-    var onCycle: ((Bool) -> Void)?
+    var onCycle: ((KrokListy) -> Void)?
     var onArrow: ((ArrowDirection) -> Void)?
     var onSelectIndex: ((Int) -> Void)?
     var onCommit: (() -> Void)?
     var onCancel: (() -> Void)?
     var onScreenshot: (() -> Void)?
     var onHistoriaSchowka: (() -> Void)?
+    /// Nacisnieto ⌘C albo ⌘X. Klawisz idzie dalej, my tylko wiemy, ze zaraz bedzie co zapisac.
+    var onKopiowanie: (() -> Void)?
     /// Skrot miksera dzwieku - lista tego, co gra, i wyciszanie po jednym.
     var onMikser: (() -> Void)?
     var onCzystyTekst: (() -> Void)?
     /// Zwykle ⌘V, gdy uzytkownik wlaczyl przerabianie wklejanej tresci.
     var onWklejenie: (() -> Void)?
-    /// Przepustka dla NASZEGO wlasnego ⌘V wysylanego po przerobieniu schowka -
-    /// bez niej podsluch przechwycilby je jeszcze raz i program krecilby sie w kolko.
-    var pomijamWklejenie = false
     var onAppShortcut: ((AppShortcut) -> Void)?
     /// ⌘D na otwartej liscie - przypiecie programu do ulubionych albo cofniecie.
     var onPrzypnijUlubione: (() -> Void)?
     /// ⌘M na otwartej liscie - wyciszenie programu wybranej karty.
     var onWyciszenie: (() -> Void)?
+    /// ⌘P na otwartej liscie - pokazanie wybranego okna na telefonie.
+    var onNaTelefon: (() -> Void)?
     var onCloseSelected: (() -> Void)?
     /// `true` = wymuszone zakonczenie (⌥ razem z Q) - dla aplikacji, ktora nie odpowiada.
     var onQuitSelected: ((Bool) -> Void)?
     var onPermissionGranted: (() -> Void)?
+    /// Przytrzymanie samego modyfikatora - otwarcie panelu szybkich akcji.
+    var onSzybkieAkcje: (() -> Void)?
     /// Zgoda widnieje w Ustawieniach, ale system jej NIE honoruje. Tak dzieje sie
     /// po podmianie programu na wersje z innym podpisem: wpis w Ustawieniach
     /// zostaje przypisany do starej tozsamosci, a nowy program go nie dziedziczy.
     /// Bez tego sygnalu program wyglada na zepsuty: ikona jest, zgoda „jest",
     /// a ⌘ Tab dalej otwiera systemowy przelacznik.
-    /// Przytrzymanie samego modyfikatora - otwarcie panelu szybkich akcji.
-    var onSzybkieAkcje: (() -> Void)?
     var onZgodaNieDziala: (() -> Void)?
-    var isSessionActive: () -> Bool = { false }
+
+    // MARK: - Stan czytany przez watek klawiatury
+
+    private struct Stan {
+        var wstrzymany = false
+        /// Lista jest otwarta albo wlasnie sie otwiera.
+        var sesja = false
+        /// Czlowiek zaczal pisac nazwe. Od tej chwili W, Q, D, M i P sa literami.
+        /// Bez tego „whatsapp" wpisane na liscie zamykalo okno juz pierwsza litera
+        /// po „w", a „q" w srodku nazwy konczylo wybrany program.
+        var pisze = false
+        /// Liste otwarto klawiszem ` (obok 1), wiec pokazuje okna jednego programu.
+        var sesjaProgramu = false
+        var pomijamWklejenie = false
+        var modyfikator: CGEventFlags = .maskCommand
+        var zrzut: KeyCombo = .unset
+        var schowek: KeyCombo = .unset
+        var mikser: KeyCombo = .unset
+        var czystyTekst: KeyCombo = .unset
+        var wklejanie = false
+        var akcje = false
+        var akcjeFlaga: CGEventFlags = .maskControl
+        var akcjeKod: Int64 = 59
+        var akcjeCzas: TimeInterval = 0.4
+        var skroty: [AppShortcut] = []
+    }
+
+    private let stan = OSAllocatedUnfairLock(initialState: Stan())
 
     /// Wstrzymanie na czas nagrywania nowego skrotu w oknie ustawien -
     /// inaczej pierwszy wcisniety skrot od razu by sie wykonal.
-    var isSuspended = false
+    var isSuspended: Bool {
+        get { stan.withLock { $0.wstrzymany } }
+        set { stan.withLock { $0.wstrzymany = newValue } }
+    }
+
+    /// Przepustka dla NASZEGO wlasnego ⌘V wysylanego po przerobieniu schowka -
+    /// bez niej podsluch przechwycilby je jeszcze raz i program krecilby sie w kolko.
+    var pomijamWklejenie: Bool {
+        get { stan.withLock { $0.pomijamWklejenie } }
+        set { stan.withLock { $0.pomijamWklejenie = newValue } }
+    }
+
+    /// Kontroler zamknal liste sam (klikniecie, zamkniecie ostatniego okna, Esc).
+    /// Od tej chwili klawisze wracaja do programu, w ktorym czlowiek pracuje.
+    func sesjaZamknieta() {
+        stan.withLock { $0.sesja = false; $0.pisze = false }
+    }
+
+    /// Fraza skasowana do zera - litery W, Q, D, M, P znow sa poleceniami.
+    func frazaWyczyszczona() {
+        stan.withLock { $0.pisze = false }
+    }
 
     private var eventTap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
+    private var watek: WatekKlawiatury?
     private var permissionTimer: Timer?
     private(set) var isInstalled = false
 
-    private var switcherModifier: CGEventFlags = Settings.modifier.eventFlag
-    private var screenshotCombo: KeyCombo = .unset
-    private var screenshotEnabled = false
-    private var schowekCombo: KeyCombo = .unset
-    private var schowekEnabled = false
-    private var mikserCombo: KeyCombo = .unset
-    private var mikserWlaczony = false
-    private var czystyTekstCombo: KeyCombo = .unset
-    private var wklejanieWlaczone = false
-    private var akcjeWlaczone = false
-    private var akcjeFlaga: CGEventFlags = .maskControl
-    private var akcjeKod: Int64 = 59
-    private var akcjeCzas: TimeInterval = 0.4
     /// Zadanie czekajace na uplyw czasu przytrzymania. Kazdy inny klawisz je kasuje.
+    /// Dotyka go wylacznie watek klawiatury.
     private var akcjeOczekiwanie: DispatchWorkItem?
-    private var appShortcuts: [AppShortcut] = []
 
     init() {
         reloadSettings()
         NotificationCenter.default.addObserver(
-            self,
-            selector: #selector(settingsChanged),
-            name: .klyoSettingsChanged,
-            object: nil
+            self, selector: #selector(settingsChanged), name: .klyoSettingsChanged, object: nil
         )
+        // Po uspieniu i po powrocie z innego konta system potrafi zostawic podsluch
+        // wylaczony, i to bez zadnego zdarzenia. Sprawdzamy dokladnie w tych chwilach.
+        let system = NSWorkspace.shared.notificationCenter
+        for nazwa in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification,
+                      NSWorkspace.sessionDidBecomeActiveNotification] {
+            system.addObserver(self, selector: #selector(obudz), name: nazwa, object: nil)
+        }
     }
 
     deinit {
@@ -123,29 +188,43 @@ final class HotkeyRouter {
         reloadSettings()
     }
 
-    /// Ustawienia sa czytane raz przy zmianie i trzymane w polach - sciezka gorąca
+    @objc private func obudz() {
+        guard let tap = eventTap else { return }
+        if !CGEvent.tapIsEnabled(tap: tap) { CGEvent.tapEnable(tap: tap, enable: true) }
+    }
+
+    /// Ustawienia sa czytane raz przy zmianie i trzymane pod zamkiem - sciezka goraca
     /// nie dotyka `UserDefaults` ani razu.
     private func reloadSettings() {
-        switcherModifier = Settings.modifier.eventFlag
-        screenshotCombo = Settings.screenshotCombo
-        screenshotEnabled = Settings.screenshotEnabled
-        schowekCombo = Settings.skrotHistoriiSchowka
-        mikserCombo = Settings.skrotMiksera
-        mikserWlaczony = Settings.mikserWlaczony
-        schowekEnabled = Settings.historiaSchowkaWlaczona
-        czystyTekstCombo = Settings.skrotCzystegoTekstu
-        wklejanieWlaczone = Wklejanie.wlaczone
-        akcjeWlaczone = Settings.szybkieAkcjeWlaczone
-        akcjeFlaga = Settings.szybkieAkcjeModyfikator.eventFlag
-        akcjeKod = Settings.szybkieAkcjeModyfikator.kodKlawisza
-        akcjeCzas = Double(Settings.szybkieAkcjeCzasMs) / 1000.0
-        appShortcuts = Settings.appShortcuts.filter { $0.combo.isSet }
+        let modyfikator = Settings.modifier.eventFlag
+        let zrzut = Settings.screenshotEnabled ? Settings.screenshotCombo : .unset
+        let schowek = Settings.historiaSchowkaWlaczona ? Settings.skrotHistoriiSchowka : .unset
+        let mikser = Settings.mikserWlaczony ? Settings.skrotMiksera : .unset
+        let czystyTekst = Settings.skrotCzystegoTekstu
+        let wklejanie = Wklejanie.wlaczone
+        let akcje = Settings.szybkieAkcjeWlaczone
+        let akcjeModyfikator = Settings.szybkieAkcjeModyfikator
+        let akcjeCzas = Double(Settings.szybkieAkcjeCzasMs) / 1000.0
+        let skroty = Settings.appShortcuts.filter { $0.combo.isSet }
+        stan.withLock {
+            $0.modyfikator = modyfikator
+            $0.zrzut = zrzut
+            $0.schowek = schowek
+            $0.mikser = mikser
+            $0.czystyTekst = czystyTekst
+            $0.wklejanie = wklejanie
+            $0.akcje = akcje
+            $0.akcjeFlaga = akcjeModyfikator.eventFlag
+            $0.akcjeKod = akcjeModyfikator.kodKlawisza
+            $0.akcjeCzas = akcjeCzas
+            $0.skroty = skroty
+        }
     }
 
     /// Fizyczny stan klawiatury wprost z systemu - prawda, a nie ostatnie zdarzenie,
     /// ktore mogloby zginac.
     var isSwitcherModifierHeld: Bool {
-        CGEventSource.flagsState(.hidSystemState).contains(switcherModifier)
+        CGEventSource.flagsState(.hidSystemState).contains(stan.withLock { $0.modyfikator })
     }
 
     // MARK: - Instalacja
@@ -184,8 +263,11 @@ final class HotkeyRouter {
         }
 
         let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0)
-        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        let nowyWatek = WatekKlawiatury()
+        nowyWatek.uruchom()
+        CFRunLoopAddSource(nowyWatek.petla, source, .commonModes)
         CGEvent.tapEnable(tap: tap, enable: true)
+        watek = nowyWatek
         eventTap = tap
         runLoopSource = source
         isInstalled = true
@@ -200,9 +282,11 @@ final class HotkeyRouter {
         if let tap = eventTap {
             CGEvent.tapEnable(tap: tap, enable: false)
         }
-        if let source = runLoopSource {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+        if let source = runLoopSource, let watek {
+            CFRunLoopRemoveSource(watek.petla, source, .commonModes)
         }
+        watek?.zatrzymaj()
+        watek = nil
         eventTap = nil
         runLoopSource = nil
         isInstalled = false
@@ -238,12 +322,29 @@ final class HotkeyRouter {
         }
     }
 
-    // MARK: - Sciezka goraca
+    // MARK: - Sciezka goraca (watek klawiatury)
+
+    /// Dzialanie na glownym watku, zawsze w kolejnosci nacisniec.
+    @inline(__always)
+    private func wykonaj(_ dzialanie: @escaping (HotkeyRouter) -> Void) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            dzialanie(self)
+        }
+    }
 
     /// Wywolywana dla kazdego zdarzenia klawiatury w systemie, wiec typowy przypadek
-    /// (zwykle pisanie) konczy sie na dwoch porownaniach i zwrocie wskaznika.
+    /// (zwykle pisanie) konczy sie na paru porownaniach i zwrocie wskaznika.
     private func handle(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-        if isSuspended { return Unmanaged.passUnretained(event) }
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+            // W czasie, gdy podsluch lezal, moglo zginac puszczenie modyfikatora.
+            // Lista wisialaby wtedy na ekranie, dopoki ktos nie nacisnie ⌘ jeszcze raz.
+            if stan.withLock({ $0.sesja }), !isSwitcherModifierHeld { zakonczWyborem() }
+            return Unmanaged.passUnretained(event)
+        }
+        let s = stan.withLock { $0 }
+        if s.wstrzymany { return Unmanaged.passUnretained(event) }
         // Wlasnych zdarzen nie przechwytujemy NIGDY. Program wysyla ⌘V (po
         // przerobieniu tresci i po wybraniu wpisu z historii) oraz Ctrl+strzalki
         // (przejscie na inne biurko) - gdyby wracaly do nas jako cudze, zamknelyby
@@ -252,145 +353,147 @@ final class HotkeyRouter {
 
         switch type {
         case .keyDown:
-            // Modyfikator uzyty RAZEM z klawiszem to zwykly skrot, nie przytrzymanie.
-            anulujOczekiwanieAkcji()
-            let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-            let flags = event.flags
-
-            if (keyCode == Key.tab || keyCode == Key.backtick),
-               flags.contains(switcherModifier),
-               !flags.contains(.maskControl) {
-                onCycle?(!flags.contains(.maskShift))
-                return nil
-            }
-
-            if isSessionActive() {
-                switch keyCode {
-                case Key.escape:
-                    onCancel?()
-                    return nil
-                case Key.arrowRight:
-                    onArrow?(.right)
-                    return nil
-                case Key.arrowLeft:
-                    onArrow?(.left)
-                    return nil
-                case Key.arrowDown:
-                    onArrow?(.down)
-                    return nil
-                case Key.arrowUp:
-                    onArrow?(.up)
-                    return nil
-                case Key.returnKey, Key.keypadEnter:
-                    onCommit?()
-                    return nil
-                case Key.w:
-                    guard flags.contains(switcherModifier) else { return Unmanaged.passUnretained(event) }
-                    onCloseSelected?()
-                    return nil
-                case Key.q:
-                    guard flags.contains(switcherModifier) else { return Unmanaged.passUnretained(event) }
-                    onQuitSelected?(flags.contains(.maskAlternate))
-                    return nil
-                case Key.d:
-                    guard flags.contains(switcherModifier) else { return Unmanaged.passUnretained(event) }
-                    onPrzypnijUlubione?()
-                    return nil
-                case Key.m:
-                    guard flags.contains(switcherModifier) else { return Unmanaged.passUnretained(event) }
-                    onWyciszenie?()
-                    return nil
-                case Key.backspace:
-                    onKasujZnak?()
-                    return nil
-                default:
-                    if flags.contains(switcherModifier), let digit = HotkeyRouter.digitKeys[keyCode] {
-                        onSelectIndex?(digit - 1)
-                        return nil
-                    }
-                    // Wszystko inne, co ma czytelny znak, dopisuje sie do szukanej frazy.
-                    // Uzytkownik trzyma modyfikator, wiec system i tak nie dostalby tych
-                    // klawiszy do niczego pozytecznego, a pisanie jest najszybszym sposobem
-                    // znalezienia jednego okna wsrod trzydziestu.
-                    if !flags.contains(.maskControl),
-                       let znak = event.znakBezModyfikatorow(), !znak.isEmpty {
-                        onSzukaj?(znak)
-                        return nil
-                    }
-                    return Unmanaged.passUnretained(event)
-                }
-            }
-
-            // Skroty jednorazowe sprawdzamy dopiero, gdy zdarzenie ma jakikolwiek
-            // modyfikator - to odsiewa cale zwykle pisanie jednym testem bitowym.
-            guard flags.rawValue & KeyCombo.significantMask != 0 else {
-                return Unmanaged.passUnretained(event)
-            }
-            if event.getIntegerValueField(.keyboardEventAutorepeat) != 0 {
-                return Unmanaged.passUnretained(event)
-            }
-
-            // ⌘V samo, bez innych modyfikatorow. Sprawdzane po jednym porownaniu
-            // logicznym, wiec gdy przerabianie jest wylaczone (domyslnie), kosztuje tyle,
-            // co nic. Wlasne, ponownie wyslane ⌘V przepuszczamy bez zmian.
-            if wklejanieWlaczone, keyCode == Key.v, flags.contains(.maskCommand),
-               !flags.contains(.maskShift), !flags.contains(.maskAlternate),
-               !flags.contains(.maskControl) {
-                if pomijamWklejenie || Wklejanie.nasze(event) { return Unmanaged.passUnretained(event) }
-                onWklejenie?()
-                return nil
-            }
-
-            if screenshotEnabled, screenshotCombo.matches(keyCode: keyCode, flags: flags) {
-                onScreenshot?()
-                return nil
-            }
-
-            if schowekEnabled, schowekCombo.matches(keyCode: keyCode, flags: flags) {
-                onHistoriaSchowka?()
-                return nil
-            }
-
-            if mikserWlaczony, mikserCombo.matches(keyCode: keyCode, flags: flags) {
-                onMikser?()
-                return nil
-            }
-
-            if czystyTekstCombo.matches(keyCode: keyCode, flags: flags) {
-                onCzystyTekst?()
-                return nil
-            }
-
-            for shortcut in appShortcuts where shortcut.combo.matches(keyCode: keyCode, flags: flags) {
-                onAppShortcut?(shortcut)
-                return nil
-            }
-
-            return Unmanaged.passUnretained(event)
+            return klawisz(event, s)
 
         case .flagsChanged:
-            rozpoznajPrzytrzymanie(event)
-            guard isSessionActive() else { return Unmanaged.passUnretained(event) }
-            if !event.flags.contains(switcherModifier) {
-                onCommit?()
-            }
+            rozpoznajPrzytrzymanie(event, s)
+            if s.sesja, !event.flags.contains(s.modyfikator) { zakonczWyborem() }
             return Unmanaged.passUnretained(event)
 
         case .keyUp:
             let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
-            if (keyCode == Key.tab || keyCode == Key.backtick), isSessionActive() {
-                return nil
-            }
+            if s.sesja, keyCode == Key.tab || keyCode == Key.backtick { return nil }
             return Unmanaged.passUnretained(event)
 
         default:
-            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-                if let tap = eventTap {
-                    CGEvent.tapEnable(tap: tap, enable: true)
-                }
-            }
             return Unmanaged.passUnretained(event)
         }
+    }
+
+    private func zakonczWyborem() {
+        stan.withLock { $0.sesja = false; $0.pisze = false }
+        wykonaj { $0.onCommit?() }
+    }
+
+    private func klawisz(_ event: CGEvent, _ s: Stan) -> Unmanaged<CGEvent>? {
+        // Modyfikator uzyty RAZEM z klawiszem to zwykly skrot, nie przytrzymanie.
+        anulujOczekiwanieAkcji()
+        let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+        let flags = event.flags
+        let trzymany = event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+
+        if keyCode == Key.tab || keyCode == Key.backtick,
+           flags.contains(s.modyfikator), !flags.contains(.maskControl) {
+            // ⌘⇥ chodzi po wszystkich oknach, ⌘` po oknach biezacego programu. To drugie
+            // ma i macOS, ale bez listy i tylko na jednym biurku - przy czterech oknach
+            // Klyo Studio na trzech biurkach nie da sie nim nigdzie dojsc.
+            // Na liscie otwartej przez ⌘⇥ klawisz ` cofa, tak jak w systemie.
+            let programowa = s.sesja ? s.sesjaProgramu : keyCode == Key.backtick
+            let odwrotnie = keyCode == Key.backtick && !programowa
+            let krok = KrokListy(doPrzodu: flags.contains(.maskShift) == odwrotnie,
+                                 trzymany: trzymany, tylkoProgram: programowa)
+            stan.withLock {
+                if !$0.sesja { $0.pisze = false; $0.sesjaProgramu = programowa }
+                $0.sesja = true
+            }
+            wykonaj { $0.onCycle?(krok) }
+            return nil
+        }
+
+        if s.sesja { return klawiszNaLiscie(event, keyCode: keyCode, flags: flags, trzymany: trzymany, s) }
+
+        // Skroty jednorazowe sprawdzamy dopiero, gdy zdarzenie ma jakikolwiek
+        // modyfikator - to odsiewa cale zwykle pisanie jednym testem bitowym.
+        guard flags.rawValue & KeyCombo.significantMask != 0, !trzymany else {
+            return Unmanaged.passUnretained(event)
+        }
+
+        if keyCode == Key.c || keyCode == Key.x,
+           flags.rawValue & KeyCombo.significantMask == CGEventFlags.maskCommand.rawValue {
+            wykonaj { $0.onKopiowanie?() }
+            return Unmanaged.passUnretained(event)
+        }
+
+        // ⌘V samo, bez innych modyfikatorow. Gdy przerabianie jest wylaczone
+        // (domyslnie), kosztuje tyle, co nic.
+        if s.wklejanie, keyCode == Key.v,
+           flags.rawValue & KeyCombo.significantMask == CGEventFlags.maskCommand.rawValue {
+            if s.pomijamWklejenie { return Unmanaged.passUnretained(event) }
+            wykonaj { $0.onWklejenie?() }
+            return nil
+        }
+        if s.zrzut.matches(keyCode: keyCode, flags: flags) { wykonaj { $0.onScreenshot?() }; return nil }
+        if s.schowek.matches(keyCode: keyCode, flags: flags) { wykonaj { $0.onHistoriaSchowka?() }; return nil }
+        if s.mikser.matches(keyCode: keyCode, flags: flags) { wykonaj { $0.onMikser?() }; return nil }
+        if s.czystyTekst.matches(keyCode: keyCode, flags: flags) { wykonaj { $0.onCzystyTekst?() }; return nil }
+        for skrot in s.skroty where skrot.combo.matches(keyCode: keyCode, flags: flags) {
+            wykonaj { $0.onAppShortcut?(skrot) }
+            return nil
+        }
+        return Unmanaged.passUnretained(event)
+    }
+
+    private func klawiszNaLiscie(_ event: CGEvent, keyCode: Int64, flags: CGEventFlags,
+                                 trzymany: Bool, _ s: Stan) -> Unmanaged<CGEvent>? {
+        switch keyCode {
+        case Key.escape:
+            wykonaj { $0.onCancel?() }
+            return nil
+        case Key.arrowRight:
+            wykonaj { $0.onArrow?(.right) }
+            return nil
+        case Key.arrowLeft:
+            wykonaj { $0.onArrow?(.left) }
+            return nil
+        case Key.arrowDown:
+            wykonaj { $0.onArrow?(.down) }
+            return nil
+        case Key.arrowUp:
+            wykonaj { $0.onArrow?(.up) }
+            return nil
+        case Key.returnKey, Key.keypadEnter:
+            zakonczWyborem()
+            return nil
+        case Key.backspace:
+            wykonaj { $0.onKasujZnak?() }
+            return nil
+        default:
+            break
+        }
+
+        if flags.contains(s.modyfikator), !s.pisze {
+            // Polecenia dzialaja raz na nacisniecie. Przytrzymane ⌘W zamykaloby
+            // okno za oknem, dopoki ktos nie zdazylby puscic klawisza.
+            var polecenie: ((HotkeyRouter) -> Void)?
+            switch keyCode {
+            case Key.w: polecenie = { $0.onCloseSelected?() }
+            case Key.q:
+                let wymus = flags.contains(.maskAlternate)
+                polecenie = { $0.onQuitSelected?(wymus) }
+            case Key.d: polecenie = { $0.onPrzypnijUlubione?() }
+            case Key.m: polecenie = { $0.onWyciszenie?() }
+            case Key.p: polecenie = { $0.onNaTelefon?() }
+            default:
+                if let cyfra = HotkeyRouter.digitKeys[keyCode] {
+                    polecenie = { $0.onSelectIndex?(cyfra - 1) }
+                }
+            }
+            if let polecenie {
+                if !trzymany { wykonaj(polecenie) }
+                return nil
+            }
+        }
+
+        // Wszystko inne, co ma czytelny znak, dopisuje sie do szukanej frazy.
+        // Uzytkownik trzyma modyfikator, wiec system i tak nie dostalby tych
+        // klawiszy do niczego pozytecznego, a pisanie jest najszybszym sposobem
+        // znalezienia jednego okna wsrod trzydziestu.
+        if !flags.contains(.maskControl), let znak = event.znakBezModyfikatorow(), !znak.isEmpty {
+            stan.withLock { $0.pisze = true }
+            wykonaj { $0.onSzukaj?(znak) }
+            return nil
+        }
+        return Unmanaged.passUnretained(event)
     }
 
     // MARK: - Przytrzymanie modyfikatora
@@ -398,38 +501,86 @@ final class HotkeyRouter {
     /// Panel akcji otwiera sie po przytrzymaniu SAMEGO modyfikatora przez zadany
     /// czas. Warunek „sam" jest istotny: ⌃⇥ i ⌃1…9 maja dalej dzialac normalnie,
     /// wiec kazde nacisniecie klawisza kasuje odliczanie.
-    private func rozpoznajPrzytrzymanie(_ event: CGEvent) {
-        guard akcjeWlaczone, onSzybkieAkcje != nil else { return }
+    private func rozpoznajPrzytrzymanie(_ event: CGEvent, _ s: Stan) {
+        guard s.akcje else { return }
         let flagi = event.flags
-        // Suma czterech flag zapisana wprost: literal tablicowy w tym miejscu
-        // Swift bierze za `[Any]`, a nie za zbior opcji.
         var inneModyfikatory: CGEventFlags = [.maskCommand, .maskAlternate]
         inneModyfikatory.insert(.maskControl)
         inneModyfikatory.insert(.maskShift)
-        inneModyfikatory.remove(akcjeFlaga)
-        let samNasz = flagi.contains(akcjeFlaga) && flagi.intersection(inneModyfikatory).isEmpty
-        let tenKlawisz = event.getIntegerValueField(.keyboardEventKeycode) == akcjeKod
+        inneModyfikatory.remove(s.akcjeFlaga)
+        let samNasz = flagi.contains(s.akcjeFlaga) && flagi.intersection(inneModyfikatory).isEmpty
+        let tenKlawisz = event.getIntegerValueField(.keyboardEventKeycode) == s.akcjeKod
 
-        guard samNasz, tenKlawisz else {
-            anulujOczekiwanieAkcji()
-            return
-        }
         anulujOczekiwanieAkcji()
+        guard samNasz, tenKlawisz else { return }
+        let flaga = s.akcjeFlaga, czas = s.akcjeCzas
         let zadanie = DispatchWorkItem { [weak self] in
             guard let self else { return }
             // Sprawdzenie u zrodla: klawisz musi byc DALEJ wcisniety. Zdarzenie
             // zwolnienia potrafi zginac, a panel otwarty po fakcie wyglada
             // jak przypadkowe wyskoczenie okna.
-            guard CGEventSource.flagsState(.hidSystemState).contains(self.akcjeFlaga) else { return }
+            guard CGEventSource.flagsState(.hidSystemState).contains(flaga) else { return }
+            // ⌃ z kliknieciem to prawy przycisk, a ⌃ z rolka to lupa. W obu wypadkach
+            // czlowiek trzyma klawisz do czegos innego i panel tylko by przeszkodzil.
+            for ruch in [CGEventType.leftMouseDown, .rightMouseDown, .scrollWheel]
+            where CGEventSource.secondsSinceLastEventType(.hidSystemState, eventType: ruch) <= czas {
+                return
+            }
             self.onSzybkieAkcje?()
         }
         akcjeOczekiwanie = zadanie
-        DispatchQueue.main.asyncAfter(deadline: .now() + akcjeCzas, execute: zadanie)
+        DispatchQueue.main.asyncAfter(deadline: .now() + czas, execute: zadanie)
     }
 
     private func anulujOczekiwanieAkcji() {
         akcjeOczekiwanie?.cancel()
         akcjeOczekiwanie = nil
+    }
+}
+
+// MARK: - Watek klawiatury
+
+/// Watek, na ktorym zyje podsluch. Nie robi NIC poza odbieraniem klawiszy, wiec
+/// system dostaje odpowiedz w mikrosekundach, niezaleznie od tego, czym zajety
+/// jest interfejs programu i czy ktoras z otwartych aplikacji akurat wisi.
+private final class WatekKlawiatury {
+    private(set) var petla: CFRunLoop!
+    private let gotowy = DispatchSemaphore(value: 0)
+
+    func uruchom() {
+        let watek = Thread { [weak self] in
+            self?.petla = CFRunLoopGetCurrent()
+            // Puste zrodlo trzyma petle przy zyciu, zanim dolaczy podsluch.
+            var kontekst = CFRunLoopSourceContext()
+            let podtrzymanie = CFRunLoopSourceCreate(kCFAllocatorDefault, 0, &kontekst)
+            CFRunLoopAddSource(CFRunLoopGetCurrent(), podtrzymanie, .commonModes)
+            self?.gotowy.signal()
+            CFRunLoopRun()
+        }
+        watek.name = "pl.klyo.switcher.klawiatura"
+        watek.qualityOfService = .userInteractive
+        watek.start()
+        gotowy.wait()
+    }
+
+    func zatrzymaj() {
+        CFRunLoopStop(petla)
+    }
+}
+
+// MARK: - Kto zabral klawiature
+
+/// Gdy kursor stoi w polu hasla, macOS wlacza „bezpieczne wpisywanie" i nie oddaje
+/// klawiszy ZADNEMU programowi, ktory ich slucha. ⌘ Tab otwiera wtedy systemowy
+/// przelacznik. Zwykle trwa to chwile, ale program, ktory zapomni to wylaczyc,
+/// potrafi zablokowac klawiature na godziny - i wyglada to na usterke u nas.
+enum BezpieczneWpisywanie {
+    /// Program, ktory trzyma klawiature, albo `nil`, gdy nikt jej nie trzyma.
+    static var ktoTrzyma: (nazwa: String, pid: pid_t)? {
+        guard IsSecureEventInputEnabled() else { return nil }
+        let sesja = CGSessionCopyCurrentDictionary() as? [String: Any]
+        guard let pid = (sesja?["kCGSSessionSecureInputPID"] as? NSNumber)?.int32Value, pid > 0 else { return nil }
+        return (NSRunningApplication(processIdentifier: pid)?.localizedName ?? "proces \(pid)", pid)
     }
 }
 

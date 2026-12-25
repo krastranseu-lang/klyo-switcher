@@ -23,6 +23,22 @@ enum Dzwiek {
 
     static func odswiez() { czas = 0 }
 
+    /// Swieza odpowiedz dla otwartej listy, zebrana poza glownym watkiem: serwer dzwieku
+    /// potrafi odpowiadac dluzej, niz trwa cale przelaczenie. Do tego czasu lista
+    /// pokazuje to, co bylo wiadomo ostatnio.
+    static func odswiezWTle(gotowe: @escaping () -> Void) {
+        czas = CFAbsoluteTimeGetCurrent()
+        DispatchQueue.global(qos: .userInitiated).async {
+            let nowe = zbierz().subtracting(nasze())
+            DispatchQueue.main.async {
+                let zmiana = nowe != pamiec
+                pamiec = nowe
+                czas = CFAbsoluteTimeGetCurrent()
+                if zmiana { gotowe() }
+            }
+        }
+    }
+
     /// Wszystkie procesy TEGO programu - po tozsamosci, nie po numerze.
     ///
     /// Sam numer procesu nie wystarcza: sonda uruchomiona obok dzialajacego

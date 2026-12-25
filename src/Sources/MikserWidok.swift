@@ -65,7 +65,7 @@ struct MikserView: View {
     private var podpisNaglowka: String {
         let ile = model.pozycje.count
         let kart = model.karty.values.reduce(0) { $0 + $1.count }
-        if ile == 0 { return "cisza — nic teraz nie gra" }
+        if ile == 0 { return "Cisza, nic teraz nie gra" }
         let programy = ile == 1 ? "1 program" : "\(ile) programy"
         return kart == 0 ? programy : "\(programy), \(kart) kart"
     }
@@ -197,7 +197,7 @@ struct MikserView: View {
                 }
                 .help(KartyDzwieku.ciszaBezPokazywania(karta)
                       ? (karta.wyciszona ? "Przywróć dźwięk tej karty" : "Wycisz tę kartę")
-                      : "Wycisz tę kartę (Chrome pokaże na moment swoje menu — innej drogi nie udostępnia)")
+                      : "Wycisz tę kartę (Chrome pokaże na moment swoje menu, bo innej drogi nie daje)")
             }
             suwak(wartosc: Binding(get: { Double(poziom) },
                                    set: { model.ustawPoziomKarty(karta, Float($0)) }),

@@ -51,13 +51,13 @@ enum WynikGlosnosciKarty {
         switch self {
         case .ustawione: return nil
         case .stronaNieOddajeGlosnosci:
-            return "Ta strona nie oddaje głośności — jej dźwięk nie jest zwykłym filmem ani audio."
+            return "Ta strona nie oddaje głośności, bo jej dźwięk nie jest zwykłym filmem ani audio."
         case .brakZgody:
             return "Brakuje zgody na sterowanie tą przeglądarką (Automatyzacja)."
         case .javascriptWylaczony:
             return "Włącz w przeglądarce „Zezwalaj na JavaScript w Apple Events” (Safari: Ustawienia → Programowanie; Chrome: Widok → Programista)."
         case .brakOkien:
-            return "Przeglądarka nie pokazuje swoich okien — zdarza się, gdy działa kilka jej instancji naraz."
+            return "Przeglądarka nie pokazuje swoich okien. Zdarza się to, gdy działa kilka jej kopii naraz."
         case .niewlasciwaKarta:
             return "Nie udało się rozpoznać tej karty w przeglądarce."
         case .nieObslugiwana:

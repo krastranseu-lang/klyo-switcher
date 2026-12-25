@@ -35,28 +35,32 @@ enum PodgladHUD {
         let spis = WindowEnumerator()
         let przegladarki = BrowserTabIndex()
         let uzycie = WindowUsageTracker()
+        // Prawdziwa lista bierze tytuly i stan okien z pamieci zebranej w tle. Tu nikt jej
+        // wczesniej nie zebral, wiec czekamy na nia ten jeden raz.
+        var zebrane = false
+        SpisAX.shared.odswiezWszystkie { zebrane = true }
+        let koniec = Date().addingTimeInterval(2)
+        while !zebrane, Date() < koniec { RunLoop.current.run(until: Date().addingTimeInterval(0.02)) }
         var okna = spis.snapshot(browsers: przegladarki, usage: uzycie)
 
         let ekran = NSScreen.main ?? NSScreen.screens[0]
-        let kolumny = HUDLayout.columns(for: max(1, okna.count), screenWidth: ekran.frame.width)
-        let pojemnosc = kolumny * HUDLayout.maxRows(screenHeight: ekran.visibleFrame.height)
-        if okna.count > pojemnosc { okna = Array(okna.prefix(pojemnosc)) }
+        okna = Array(okna.prefix(HUDLayout.pojemnosc(ekranu: ekran)))
+        let uklad = HUDLayout.uklad(okien: max(1, okna.count), ekran: ekran, zPodgladem: Settings.trybPodgladu == .duzy)
 
         guard !okna.isEmpty else {
             FileHandle.standardError.write(Data("Nie ma zadnego okna do pokazania.\n".utf8))
             exit(2)
         }
         model.ustawWszystkie(okna)
-        model.columns = kolumny
+        model.uklad = uklad
         // Miniatury robimy tu tak samo jak przy prawdziwym ⌘⇥ - inaczej podglad
         // pokazywalby wylacznie ikony i mowilby o wygladzie nieprawde w miejscu,
         // ktore zajmuje polowe kazdej karty.
         if Settings.showThumbnails, Permissions.screenRecordingGranted {
-            var gotowe: [(id: String, image: NSImage)] = []
+            var gotowe: [CGWindowID: NSImage] = [:]
             for pozycja in okna where pozycja.windowID != 0 {
-                if let obraz = WindowThumbnails.capture(windowID: pozycja.windowID, maxWidth: 560) {
-                    gotowe.append((id: pozycja.id, image: obraz))
-                }
+                gotowe[pozycja.windowID] = WindowThumbnails.capture(windowID: pozycja.windowID,
+                                                                    maxWidth: Miniatury.szerokosc)
             }
             model.setThumbnails(gotowe)
         }
@@ -72,7 +76,7 @@ enum PodgladHUD {
             model.hoveredID = okna[numer].id
         }
 
-        let rozmiar = HUDLayout.panelSize(count: okna.count, columns: kolumny)
+        let rozmiar = HUDLayout.panelSize(count: okna.count, uklad: uklad)
         let okno = NSWindow(
             contentRect: NSRect(origin: .zero, size: rozmiar),
             styleMask: [.borderless], backing: .buffered, defer: false
@@ -106,7 +110,7 @@ enum PodgladHUD {
         }
         do {
             try png.write(to: URL(fileURLWithPath: sciezka))
-            print("zapisane: \(sciezka)  \(Int(rozmiar.width))x\(Int(rozmiar.height)) px, okien: \(okna.count), kolumn: \(kolumny)")
+            print("zapisane: \(sciezka)  \(Int(rozmiar.width))x\(Int(rozmiar.height)) px, okien: \(okna.count), kolumn: \(uklad.kolumny)")
             exit(0)
         } catch {
             FileHandle.standardError.write(Data("Zapis nie wyszedl: \(error)\n".utf8))

@@ -1,5 +1,8 @@
 import AppKit
 
+// Pomocnik czytania obrazow: to samo wykonywalne, ale zyje tylko na jeden obraz.
+if CommandLine.arguments.contains(DokladnyOdczyt.argument) { DokladnyOdczyt.pomocnik() }
+
 // Wartosci domyslne musza byc znane, zanim powstana obiekty czytajace ustawienia
 // (router skrotow robi to juz w swoim inicjalizatorze).
 Settings.registerDefaults()
@@ -18,6 +21,12 @@ if SondaDzwieku.zadana {
     _ = NSApplication.shared
     NSApplication.shared.setActivationPolicy(.prohibited)
     SondaDzwieku.wykonaj()
+}
+
+// Sonda telefonu: czy podpisany program naprawde widzi zywe okna.
+if CommandLine.arguments.contains(SondaPilota.argument) {
+    NSApplication.shared.setActivationPolicy(.prohibited)
+    SondaPilota.wykonaj()
 }
 
 let application = NSApplication.shared

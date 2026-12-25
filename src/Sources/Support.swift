@@ -340,6 +340,12 @@ enum KeyNames {
         101: "F9", 109: "F10", 103: "F11", 111: "F12"
     ]
 
+    /// Klawisz z litera albo cyfra, w ukladzie, w ktorym sa zapisane skroty.
+    static func kod(znaku: String) -> Int64? {
+        let szukany = znaku.uppercased()
+        return table.first { $0.value == szukany && $0.value.count == 1 && $0.key < 48 }?.key
+    }
+
     static func name(for keyCode: Int64) -> String {
         table[keyCode] ?? "klawisz \(keyCode)"
     }
@@ -390,7 +396,7 @@ enum SpacesMode: String, CaseIterable {
 
     var label: String {
         switch self {
-        case .allDesktops: return "Wszystkie biurka — wybór okna przełącza biurko"
+        case .allDesktops: return "Wszystkie biurka, wybór okna przełącza biurko"
         case .currentDesktop: return "Tylko bieżące biurko"
         }
     }
@@ -473,6 +479,8 @@ enum Settings {
         static let limitHistorii = "limitHistoriiSchowka"
         static let dniHistorii = "dniHistoriiSchowka"
         static let skrotSchowka = "skrotHistoriiSchowka"
+        static let pomijaneWSchowku = "programyPomijaneWSchowku"
+        static let tekstZObrazow = "czytajTekstZObrazow"
         static let skrotCzystegoTekstu = "skrotCzystegoTekstu"
         static let trybPodgladu = "trybPodgladuPodKursorem"
         static let akcjeWlaczone = "szybkieAkcjeWlaczone"
@@ -513,6 +521,7 @@ enum Settings {
             Key.historiaSchowka: true,
             Key.limitHistorii: 200,
             Key.dniHistorii: 7,
+            Key.tekstZObrazow: true,
             Key.updateFeed: "https://klyo.pl/klyo-switcher/appcast.json"
         ])
     }
@@ -637,15 +646,6 @@ enum Settings {
         set { defaults.set(newValue.rawValue, forKey: Key.trybPodgladu) }
     }
 
-    /// Wlasna mechanika przechodzenia miedzy biurkami (skok prywatna funkcja
-    /// WindowServera i udawane Ctrl+strzalki). DOMYSLNIE WYLACZONA - biurkami
-    /// zarzadza system, a naszym interfejsem jest ⌘ Tab i nic wiecej. Zostaje
-    /// jako ukryta furtka, gdyby kiedys byla potrzebna swiadomie:
-    /// `defaults write pl.klyo.switcher wlasnaMechanikaBiurek -bool YES`
-    static var wlasnaMechanikaBiurek: Bool {
-        defaults.bool(forKey: "wlasnaMechanikaBiurek")
-    }
-
     /// Wklejanie pod ⌘V bez formatowania. Domyslnie WYLACZONE - to zmiana
     /// zachowania klawisza, ktorego uzywa sie setki razy dziennie, wiec musi byc
     /// swiadomym wyborem, a nie niespodzianka po aktualizacji.
@@ -705,6 +705,34 @@ enum Settings {
             guard let data = try? PropertyListEncoder().encode(newValue) else { return }
             defaults.set(data, forKey: Key.skrotMiksera)
         }
+    }
+
+    /// Programy, z ktorych nic nie trafia do historii (bank, komunikator sluzbowy).
+    static var pomijaneWSchowku: [String] {
+        get { defaults.stringArray(forKey: Key.pomijaneWSchowku) ?? [] }
+        set { defaults.set(newValue, forKey: Key.pomijaneWSchowku) }
+    }
+
+    /// Czytanie tekstu ze skopiowanych obrazow, na tym komputerze.
+    static var czytajTekstZObrazow: Bool {
+        get { defaults.bool(forKey: Key.tekstZObrazow) }
+        set { defaults.set(newValue, forKey: Key.tekstZObrazow) }
+    }
+
+    /// Klyo Pilot jest na razie w testach. Dopoki nie ma go w App Store, wszystko o telefonie widzi
+    /// tylko ten, kto te aplikacje ma: po sparowaniu albo po `defaults write pl.klyo.switcher telefon -bool YES`.
+    static var telefonWidoczny: Bool { defaults.bool(forKey: "telefon") || !PilotMac.shared.telefony.isEmpty }
+
+    /// Telefon laczy sie takze spoza domu, przez zaszyfrowany przekaznik.
+    static var pilotSpozaDomu: Bool {
+        get { defaults.object(forKey: "pilotSpozaDomu") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "pilotSpozaDomu") }
+    }
+
+    /// Na zasilaniu Mac nie zasypia, zeby telefon zawsze mial z czym sie polaczyc.
+    static var pilotNieUsypiaj: Bool {
+        get { defaults.object(forKey: "pilotNieUsypiaj") as? Bool ?? true }
+        set { defaults.set(newValue, forKey: "pilotNieUsypiaj") }
     }
 
     static var limitHistoriiSchowka: Int {

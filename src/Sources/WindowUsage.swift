@@ -10,20 +10,15 @@ final class WindowUsageTracker {
     private var sequence: [CGWindowID: UInt64] = [:]
     private var owner: [CGWindowID: pid_t] = [:]
     private var counter: UInt64 = 0
-    private var observers: [pid_t: AXObserver] = [:]
     private var pendingBump: DispatchWorkItem?
 
     func start() {
-        let center = NSWorkspace.shared.notificationCenter
-        center.addObserver(self, selector: #selector(appActivated(_:)),
-                           name: NSWorkspace.didActivateApplicationNotification, object: nil)
-        center.addObserver(self, selector: #selector(appTerminated(_:)),
-                           name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self, selector: #selector(appTerminated(_:)),
+            name: NSWorkspace.didTerminateApplicationNotification, object: nil)
+        // Aktywacje programow i zmiany okna w ich srodku zbiera `SpisAX`.
+        SpisAX.shared.poZmianieFokusu = { [weak self] pid in self?.scheduleBump(pid: pid) }
         seedFromScreenOrder()
-        if let front = NSWorkspace.shared.frontmostApplication {
-            observe(pid: front.processIdentifier)
-            scheduleBump(pid: front.processIdentifier, delay: 0.1)
-        }
     }
 
     // MARK: - Odczyt
@@ -55,15 +50,14 @@ final class WindowUsageTracker {
         pruneIfNeeded()
     }
 
-    /// Po przelaczeniu z naszego HUD-a - fokus zmieni sie za chwile, ale my juz wiemy,
-    /// co uzytkownik wybral, wiec zapisujemy to natychmiast.
+    /// Potwierdzone przelaczenie z naszej listy. Karta przegladarki i okno bez numeru
+    /// nie mowia, ktore okno wyszlo na wierzch - to odczytamy za chwile z ekranu.
     func noteSelection(windowID: CGWindowID, pid: pid_t) {
         if windowID != 0 {
             bump(windowID: windowID, pid: pid)
         } else {
             scheduleBump(pid: pid, delay: 0.25)
         }
-        observe(pid: pid)
     }
 
     private func pruneIfNeeded() {
@@ -94,20 +88,9 @@ final class WindowUsageTracker {
 
     // MARK: - Zdarzenia
 
-    @objc private func appActivated(_ notification: Notification) {
-        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
-        let pid = app.processIdentifier
-        guard pid != getpid() else { return }
-        observe(pid: pid)
-        scheduleBump(pid: pid, delay: 0.12)
-    }
-
     @objc private func appTerminated(_ notification: Notification) {
         guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
         let pid = app.processIdentifier
-        if let observer = observers.removeValue(forKey: pid) {
-            CFRunLoopRemoveSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
-        }
         let dead = owner.filter { $0.value == pid }.map { $0.key }
         for windowID in dead {
             sequence.removeValue(forKey: windowID)
@@ -115,82 +98,54 @@ final class WindowUsageTracker {
         }
     }
 
-    /// Fokus po aktywacji aplikacji ustala sie z niewielkim opoznieniem, wiec pytamy
-    /// o niego chwile pozniej. Kolejne zdarzenia kasuja poprzednie zapytanie.
-    private func scheduleBump(pid: pid_t, delay: TimeInterval) {
+    /// Kolejnosc okien na ekranie uklada sie chwile po zmianie fokusu, wiec patrzymy na nia
+    /// z malym opoznieniem. Kolejne zdarzenia kasuja poprzednie sprawdzenie.
+    ///
+    /// Liczy sie tylko program, ktory NAPRAWDE jest na wierzchu: programy w tle tez zmieniaja
+    /// swoje okno glowne (przegladarka po wczytaniu strony, edytor po zapisie) i dawniej
+    /// wskakiwaly przez to na poczatek listy, choc nikt do nich nie zagladal.
+    private func scheduleBump(pid: pid_t, delay: TimeInterval = 0.05) {
         pendingBump?.cancel()
         let work = DispatchWorkItem { [weak self] in
-            self?.bumpFocusedWindow(pid: pid)
+            // Nasze wlasne przelaczenie zapisze sie samo, gdy zostanie potwierdzone.
+            guard Wierzch.wDrodze == nil,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
+                  let okno = Wierzch.czoloOkna(pid: pid) else { return }
+            self?.bump(windowID: okno, pid: pid)
         }
         pendingBump = work
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-    }
-
-    private func bumpFocusedWindow(pid: pid_t) {
-        let axApp = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(axApp, 0.2)
-        guard let focused = axElement(axApp, AXKey.focusedWindow) else { return }
-        let windowID = axWindowID(focused)
-        guard windowID != 0 else { return }
-        bump(windowID: windowID, pid: pid)
-    }
-
-    /// Obserwator wylapuje zmiane okna wewnatrz jednej aplikacji - bez tego przelaczanie
-    /// miedzy dwoma oknami Chrome nie zmienialoby ich kolejnosci na liscie.
-    private func observe(pid: pid_t) {
-        guard observers[pid] == nil, Permissions.accessibilityGranted, pid != getpid() else { return }
-        let callback: AXObserverCallback = { _, element, _, refcon in
-            guard let refcon else { return }
-            let tracker = Unmanaged<WindowUsageTracker>.fromOpaque(refcon).takeUnretainedValue()
-            var elementPID: pid_t = 0
-            AXUIElementGetPid(element, &elementPID)
-            tracker.scheduleBump(pid: elementPID, delay: 0.05)
-        }
-        var created: AXObserver?
-        guard AXObserverCreate(pid, callback, &created) == .success, let observer = created else { return }
-        let element = AXUIElementCreateApplication(pid)
-        let context = Unmanaged.passUnretained(self).toOpaque()
-        for name in ["AXFocusedWindowChanged", "AXMainWindowChanged", "AXApplicationActivated"] {
-            AXObserverAddNotification(observer, element, name as CFString, context)
-        }
-        CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observer), .defaultMode)
-        observers[pid] = observer
-    }
-
-    func attachPendingObservers() {
-        guard Permissions.accessibilityGranted else { return }
-        if let front = NSWorkspace.shared.frontmostApplication {
-            observe(pid: front.processIdentifier)
-        }
     }
 }
 
 // MARK: - Akcje na oknach
 
 enum WindowActions {
+    /// Rozmowa z programem idzie w tle: pytanie „zapisac zmiany?" potrafi wstrzymac
+    /// odpowiedz, dopoki ktos na nie nie odpowie.
+    private static let kolejka = DispatchQueue(label: "pl.klyo.switcher.akcje", qos: .userInitiated,
+                                               attributes: .concurrent)
+
     /// Zamkniecie okna to nacisniecie jego czerwonej kropki - dokladnie to samo,
     /// co zrobilby uzytkownik, wiec aplikacja zdazy zapytac o niezapisane zmiany.
-    @discardableResult
-    static func close(_ item: SwitcherItem) -> Bool {
+    static func close(_ item: SwitcherItem) {
+        let uchwyt: AXUIElement?
         switch item.target {
         case .browserTab(let tab):
-            return closeBrowserTab(tab)
-        case .window(let window):
-            return pressCloseButton(window)
-        case .processWindow(let identifier):
-            let axApp = AXUIElementCreateApplication(item.pid)
-            AXUIElementSetMessagingTimeout(axApp, 0.3)
-            guard let windows = axElements(axApp, AXKey.windows),
-                  let match = windows.first(where: { axWindowID($0) == identifier }) else { return false }
-            return pressCloseButton(match)
+            kolejka.async { closeBrowserTab(tab) }
+            return
+        case .window(let window): uchwyt = window
+        case .processWindow(let numer): uchwyt = SpisAX.shared.okno(numer, pid: item.pid)?.uchwyt
+        }
+        guard let uchwyt else { return }
+        kolejka.async {
+            AXUIElementSetMessagingTimeout(uchwyt, 1.0)
+            guard let przycisk = axElement(uchwyt, "AXCloseButton") else { return }
+            AXUIElementPerformAction(przycisk, "AXPress" as CFString)
         }
     }
 
-    private static func pressCloseButton(_ window: AXUIElement) -> Bool {
-        guard let button = axElement(window, "AXCloseButton") else { return false }
-        return AXUIElementPerformAction(button, "AXPress" as CFString) == .success
-    }
-
+    @discardableResult
     private static func closeBrowserTab(_ tab: BrowserTab) -> Bool {
         guard let definition = BrowserSupport.definition(for: tab.bundleID) else { return false }
         let source: String

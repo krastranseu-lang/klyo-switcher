@@ -16,6 +16,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         buildStatusItem()
         switcher.start()
         HistoriaSchowka.shared.start()
+        PilotMac.shared.start()
         wireExtraShortcuts()
         nasluchujProsbyOPrzeniesienie()
         Updater.shared.startAutomaticChecks()
@@ -76,18 +77,18 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         alert.messageText = "Przenieść \(AppInfo.name) do katalogu Aplikacje?"
         alert.informativeText = zObrazu
             ? """
-              Uruchomiłeś program prosto z pobranego obrazu. Obraz zniknie po odłączeniu,               a razem z nim program — dlatego zanim zaczniemy, przeniosę go do katalogu Aplikacje.
+              Uruchomiłeś program prosto z pobranego obrazu. Obraz zniknie po odłączeniu, a razem z nim program, dlatego zanim zaczniemy, przeniosę go do katalogu Aplikacje.
 
-              Zajmie to sekundę: program uruchomi się ponownie z właściwego miejsca, a Ty nie               musisz nic przeciągać. Zgody systemowe będą się wtedy trzymać na stałe.
+              Zajmie to sekundę: program uruchomi się ponownie z właściwego miejsca, a Ty nie musisz nic przeciągać. Zgody systemowe będą się wtedy trzymać na stałe.
               """
             : wTranslokacji
             ? """
-              macOS uruchomił ten program z katalogu tymczasowego, bo został pobrany z internetu               i nie stoi jeszcze w Aplikacjach. Ten katalog ma inną nazwę przy każdym uruchomieniu,               więc zgody systemowe — w tym Nagrywanie ekranu — nie mają się czego trzymać i wracają               do wyłączonych.
+              macOS uruchomił ten program z katalogu tymczasowego, bo został pobrany z internetu i nie stoi jeszcze w Aplikacjach. Ten katalog ma inną nazwę przy każdym uruchomieniu, więc zgody systemowe (w tym Nagrywanie ekranu) nie mają się czego trzymać i wracają do wyłączonych.
 
-              Po przeniesieniu program uruchomi się ponownie z właściwego miejsca i zgody zaczną               działać na stałe.
+              Po przeniesieniu program uruchomi się ponownie z właściwego miejsca i zgody zaczną działać na stałe.
               """
             : """
-              Ten program działa jako dodatkowa kopia. macOS przypisuje zgody konkretnej kopii,               więc zgoda włączona dla jednej nie działa dla drugiej — stąd „wszystko włączone,               a nic nie działa".
+              Ten program działa jako dodatkowa kopia. macOS przypisuje zgody konkretnej kopii, więc zgoda włączona dla jednej nie działa dla drugiej. Stąd „wszystko włączone, a nic nie działa".
 
               Po przeniesieniu zostanie jedna kopia we właściwym miejscu i jeden komplet zgód.
               """
@@ -409,7 +410,8 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func wireExtraShortcuts() {
         switcher.hotkey.onScreenshot = { [weak self] in self?.takeScreenshot() }
-        switcher.hotkey.onHistoriaSchowka = { SchowekOknoController.shared.pokaz() }
+        switcher.hotkey.onHistoriaSchowka = { SchowekOknoController.shared.przelacz() }
+        switcher.hotkey.onKopiowanie = { HistoriaSchowka.shared.zarazPoKopiowaniu() }
         switcher.hotkey.onMikser = { MikserController.shared.przelacz() }
         switcher.hotkey.onZgodaNieDziala = {
             OknoUprawnienController.shared.pokaz(zgodaMartwa: true)
@@ -461,11 +463,21 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let ready = Permissions.accessibilityGranted && switcher.hotkey.isInstalled
         let statusTitle = ready
-            ? "Aktywny — \(Settings.modifier.symbol) + Tab"
+            ? "Aktywny: \(Settings.modifier.symbol) + Tab"
             : "Czeka na zgodę „Dostępność”"
         let status = NSMenuItem(title: statusTitle, action: nil, keyEquivalent: "")
         status.isEnabled = false
         menu.addItem(status)
+
+        // Pole hasla w innym programie zabiera klawiature wszystkim. Bez tej linijki wygladaloby
+        // to na nasza usterke; klikniecie prowadzi do programu, ktory trzeba odblokowac.
+        if let kto = BezpieczneWpisywanie.ktoTrzyma {
+            let blokada = NSMenuItem(title: "Skróty wstrzymuje \(kto.nazwa): ma otwarte pole hasła",
+                                     action: #selector(pokazBlokujacy(_:)), keyEquivalent: "")
+            blokada.target = self
+            blokada.representedObject = kto.pid
+            menu.addItem(blokada)
+        }
 
         menu.addItem(NSMenuItem.separator())
 
@@ -513,12 +525,19 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         if Settings.historiaSchowkaWlaczona {
             let historia = NSMenuItem(
-                title: "Historia kopiowania  (\(Settings.skrotHistoriiSchowka.display))",
+                title: "Schowek i ulubione  (\(Settings.skrotHistoriiSchowka.display))",
                 action: #selector(pokazHistorieSchowka),
                 keyEquivalent: ""
             )
             historia.target = self
             menu.addItem(historia)
+        }
+
+        if Settings.telefonWidoczny {
+            let telefon = NSMenuItem(title: PilotMac.shared.polaczone.isEmpty ? "Telefon…" : "Telefon: połączony",
+                                     action: #selector(pokazTelefon), keyEquivalent: "")
+            telefon.target = self
+            menu.addItem(telefon)
         }
 
         if Settings.screenshotEnabled {
@@ -542,7 +561,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(update)
 
         let zgody = NSMenuItem(
-            title: ready ? "Zgody systemowe…" : "Brakuje zgody — pokaż, co zrobić…",
+            title: ready ? "Zgody systemowe…" : "Brakuje zgody: pokaż, co zrobić…",
             action: #selector(pokazZgody),
             keyEquivalent: ""
         )
@@ -594,7 +613,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         for wpis in programy.sorted(by: { $0.nazwa.localizedCaseInsensitiveCompare($1.nazwa) == .orderedAscending }) {
             let pozycja = NSMenuItem(
-                title: "   \(wpis.nazwa)\(wpis.wyciszony ? " — wyciszony" : "")",
+                title: "   \(wpis.nazwa)\(wpis.wyciszony ? " (wyciszony)" : "")",
                 action: #selector(przelaczWyciszenieZMenu(_:)),
                 keyEquivalent: ""
             )
@@ -661,7 +680,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let ile = StanZgod.ile
         przycisk.image = MenuBarIcon.make(zZnacznikiem: ile > 0)
         przycisk.toolTip = ile > 0
-            ? "\(AppInfo.name) — \(ile) do załatwienia"
+            ? "\(AppInfo.name): \(ile) do załatwienia"
             : "\(AppInfo.name) \(AppInfo.version)"
     }
 
@@ -669,6 +688,7 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         // Zadne wyciszenie nie ma prawa przezyc programu - inaczej czyjs dzwiek
         // zostalby wyciszony na zawsze, a czlowiek nie mialby jak tego odkrecic.
         GlosnoscAplikacji.przywrocWszystkie()
+        HistoriaSchowka.shared.zapiszTeraz()
     }
 
     @objc private func pokazSzybkieAkcje() {
@@ -678,6 +698,13 @@ final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         SzybkieAkcjeController.shared.przegladarki = switcher.browsers
         SzybkieAkcjeController.shared.pokaz()
+    }
+
+    @objc private func pokazTelefon() { SettingsWindowController.shared.show(tab: .telefon) }
+
+    @objc private func pokazBlokujacy(_ pozycja: NSMenuItem) {
+        guard let pid = pozycja.representedObject as? pid_t else { return }
+        WindowActivator.activateApp(pid: pid)
     }
 
     @objc private func pokazHistorieSchowka() {

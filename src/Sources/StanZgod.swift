@@ -39,7 +39,7 @@ enum StanZgod {
             wynik.append(BrakZgody(
                 id: "dostepnosc",
                 nazwa: "Dostępność",
-                skutek: "Bez niej ⌘ Tab nie dochodzi do programu — system pokazuje swój przełącznik.",
+                skutek: "Bez niej ⌘ Tab nie dochodzi do programu i system pokazuje swój przełącznik.",
                 rodzaj: .dostepnosc
             ))
         }
@@ -62,8 +62,8 @@ enum StanZgod {
                       !Permissions.automatyzacjaNadana(dla: identyfikator) else { continue }
                 wynik.append(BrakZgody(
                     id: "automatyzacja:\(identyfikator)",
-                    nazwa: "Automatyzacja — \(program.localizedName ?? identyfikator)",
-                    skutek: "Karty tej przeglądarki nie trafiają na listę — widać same okna.",
+                    nazwa: "Automatyzacja: \(program.localizedName ?? identyfikator)",
+                    skutek: "Karty tej przeglądarki nie trafiają na listę, widać same okna.",
                     rodzaj: .automatyzacja(bundleID: identyfikator)
                 ))
             }

@@ -33,7 +33,7 @@ enum RodzajZgody: String, CaseIterable, Identifiable {
     var poCo: String {
         switch self {
         case .dostepnosc:
-            return "Bez niej program nie może przechwycić ⌘ Tab ani podnieść okna innego programu — czyli nie zrobi nic z tego, po co go zainstalowałeś."
+            return "Bez niej program nie może przechwycić ⌘ Tab ani podnieść okna innego programu, czyli nie zrobi nic z tego, do czego służy."
         case .nagrywanie:
             return "Daje podgląd zawartości okien na liście zamiast samych ikon, a także tytuły okien tych programów, które same ich nie zgłaszają."
         case .automatyzacja:
@@ -166,7 +166,7 @@ final class OknoUprawnienController: NSObject, NSWindowDelegate {
                 backing: .buffered,
                 defer: false
             )
-            utworzone.title = "\(AppInfo.name) — zgody systemowe"
+            utworzone.title = "Zgody systemowe: \(AppInfo.name)"
             utworzone.contentView = widok
             utworzone.isReleasedWhenClosed = false
             utworzone.delegate = self
@@ -292,7 +292,7 @@ struct WidokUprawnien: View {
                 Text("Przełączanie biurek jest wyłączone w systemie")
                     .font(.system(size: 13, weight: .semibold))
             }
-            Text("Wybór okna z innego biurka nie przełączy biurka, dopóki nie włączysz tego w Ustawieniach systemowych: Biurko i Dock → Mission Control → „Podczas przełączania się do programu przełącz na biurko z otwartymi oknami tego programu”. To ustawienie systemu, nie programu — żaden przełącznik okien go nie obejdzie.")
+            Text("Wybór okna z innego biurka nie przełączy biurka, dopóki nie włączysz tego w Ustawieniach systemowych: Biurko i Dock → Mission Control → „Podczas przełączania się do programu przełącz na biurko z otwartymi oknami tego programu”. To ustawienie systemu, nie programu, i żaden przełącznik okien go nie obejdzie.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -314,7 +314,7 @@ struct WidokUprawnien: View {
                 }
                 .buttonStyle(.bordered)
             }
-            Text("Włączenie przeładuje pasek Dock — okna zostaną na swoich miejscach.")
+            Text("Włączenie przeładuje pasek Dock. Okna zostaną na swoich miejscach.")
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
         }
@@ -343,7 +343,7 @@ struct WidokUprawnien: View {
         VStack(alignment: .leading, spacing: 7) {
             Text("Widzisz w Ustawieniach włączony przełącznik, a tutaj „wyłączona”?")
                 .font(.system(size: 11.5, weight: .medium))
-            Text("To znaczy, że zgoda należy do innej kopii programu — na przykład poprzedniej wersji albo kopii z numerem w nazwie. Mogę usunąć nieaktualny wpis; system zapyta o zgodę jeszcze raz i wystarczy jedno kliknięcie.")
+            Text("To znaczy, że zgoda należy do innej kopii programu, na przykład poprzedniej wersji albo kopii z numerem w nazwie. Mogę usunąć nieaktualny wpis; system zapyta o zgodę jeszcze raz i wystarczy jedno kliknięcie.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -375,7 +375,7 @@ struct WidokUprawnien: View {
                 Text("Zgoda jest zaznaczona, ale system jej nie honoruje")
                     .font(.system(size: 13, weight: .semibold))
             }
-            Text("macOS przypisał zgodę do poprzedniej kopii programu, a ta nie może jej odziedziczyć. Ptaszek w Ustawieniach dotyczy tamtej kopii — dlatego jego przełączanie nic nie daje. Mogę usunąć nieaktualny wpis za Ciebie: system zapyta o zgodę jeszcze raz i wystarczy jedno kliknięcie.")
+            Text("macOS przypisał zgodę do poprzedniej kopii programu, a ta nie może jej odziedziczyć. Ptaszek w Ustawieniach dotyczy tamtej kopii, dlatego jego przełączanie nic nie daje. Mogę usunąć nieaktualny wpis za Ciebie: system zapyta o zgodę jeszcze raz i wystarczy jedno kliknięcie.")
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -430,7 +430,7 @@ struct WidokUprawnien: View {
                 Text(model.gotowe ? "Program jest gotowy do pracy" : "Brakuje jednej zgody")
                     .font(.system(size: 16, weight: .semibold))
                 Text(model.gotowe
-                     ? (model.wszystkie ? "Wszystkie zgody nadane — nic więcej nie musisz robić." : "Działa. Zgody niżej są opcjonalne i dokładają wygody.")
+                     ? (model.wszystkie ? "Wszystkie zgody nadane. Nic więcej nie musisz robić." : "Działa. Zgody niżej są opcjonalne i dokładają wygody.")
                      : "macOS nie pozwala żadnemu programowi włączyć jej sobie samemu. Poniżej jest dokładnie to, co trzeba kliknąć.")
                     .font(.system(size: 11.5))
                     .foregroundStyle(.secondary)
@@ -476,7 +476,7 @@ struct WidokUprawnien: View {
                 // Trzy kroki, nie ogolnik „wejdz w ustawienia" - bo wlasnie o to
                 // pytal uzytkownik: co dokladnie ma kliknac.
                 VStack(alignment: .leading, spacing: 4) {
-                    krok(1, "Kliknij przycisk poniżej — otworzy dokładnie ten panel.")
+                    krok(1, "Kliknij przycisk poniżej, a otworzy się dokładnie ten panel.")
                     krok(2, "Znajdź na liście „\(AppInfo.name)”.")
                     krok(3, "Przesuń przełącznik obok nazwy. Zielona kropka tutaj zapali się sama.")
                 }
@@ -544,7 +544,7 @@ struct WidokUprawnien: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Dlaczego trzeba to klikać ręcznie")
                 .font(.system(size: 12, weight: .semibold))
-            Text("Zgody, o które prosi ten program, pozwalają czytać listę okien i przechwytywać skróty klawiszowe. macOS celowo nie pozwala włączyć ich programowo — gdyby pozwalał, każdy program mógłby to zrobić po cichu. Dlatego jedyne, co możemy, to otworzyć właściwy panel i pokazać, gdzie jest przełącznik.")
+            Text("Zgody, o które prosi ten program, pozwalają czytać listę okien i przechwytywać skróty klawiszowe. macOS celowo nie pozwala włączyć ich programowo: gdyby pozwalał, każdy program mógłby to zrobić po cichu. Dlatego jedyne, co możemy, to otworzyć właściwy panel i pokazać, gdzie jest przełącznik.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -560,7 +560,7 @@ struct WidokUprawnien: View {
 
     private var stopka: some View {
         HStack {
-            Text(model.gotowe ? "Możesz zamknąć to okno — ⌘ Tab już działa." : "To okno samo zauważy, gdy włączysz zgodę.")
+            Text(model.gotowe ? "⌘ Tab już działa. Możesz zamknąć to okno." : "To okno samo zauważy, gdy włączysz zgodę.")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()

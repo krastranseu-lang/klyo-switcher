@@ -1,184 +1,272 @@
 import AppKit
 import ApplicationServices
+import os
 
 // MARK: - Postawienie KONKRETNEGO okna na wierzchu
 //
-// Dlaczego osobny plik: na macOS 26 przestala dzialac droga, ktora program uwazal
-// za glowna. `_SLPSSetFrontProcessWithOptions` zwraca 0 (czyli „zrobione"), a nie
-// dzieje sie NIC - zmierzone 6 wrzesnia 2026 na macOS 26.6: okno na wierzchu
-// zostawalo to samo, mimo trzech kolejnych wywolan z kodem powodzenia.
+// Kazde przelaczenie to ZLECENIE z numerem. Nowsze uniewaznia starsze na kazdym kroku:
+// przed poleceniem dla okna, przed aktywacja programu i przed poprawka. Do 1.56 numerow
+// nie bylo i dwa szybkie ⌘⇥ bily sie ze soba - starsze zlecenie sprawdzalo po 0,3 s, czy
+// JEGO okno jest na wierzchu, widzialo okno wybrane pozniej i wyciagalo swoje z powrotem.
+// W dzienniku wlasciciela widac to 25.12.2026 o 12:21:37 i 16:29:23.
 //
-// Skutek dla uzytkownika byl taki, jakby przelacznik nie istnial: lista sie
-// pokazywala, znikala po puszczeniu ⌘ i okno zostawalo to samo. Najczestszy ruch -
-// jedno ⌘⇥ na poprzednie okno - nie dzialal ANI RAZU w piatce prob.
+// Nic tu nie czeka „na wszelki wypadek". Do 1.56 miedzy puszczeniem ⌘ a oknem stala
+// przerwa 0,12 s, a po przeskoku na inne biurko trzy takie. Zamiast czekac, patrzymy co
+// 25 ms, jak jest naprawde, i poprawiamy dopiero, gdy okna nie ma.
 //
-// Droga, ktora dziala (sprawdzona na tej samej maszynie, w tym przelaczenie
-// miedzy dwoma oknami TEGO SAMEGO programu):
-//   1. `AXMain`, `AXMainWindow`, `AXFocusedWindow` i `AXRaise` - mowimy programowi,
-//      ktore okno jest teraz glowne,
-//   2. chwila przerwy,
-//   3. SYSTEMOWA aktywacja programu (`NSRunningApplication.activate` po ustapieniu
-//      aktywacji). W tej kolejnosci macOS wynosi tylko okno glowne - dokladnie jak
-//      przy kliknieciu ikony w Docku.
+// Rozmowa z programem (Accessibility) idzie poza glownym watkiem. Program, ktory nie
+// odpowiada, nie wstrzyma ani klawiatury, ani nastepnego przelaczenia.
 //
-// Odwrotna kolejnosc (`AXFrontmost` najpierw) wynosila WSZYSTKIE okna programu -
-// przy dwoch oknach VS Code na wierzch wychodzily oba, choc czlowiek wybral jedno.
+// Niezmienniki:
+//   - wynik SPRAWDZAMY po numerze okna, nigdy nie zakladamy, ze sie udalo,
+//   - okna stojacego na innym biurku NIE DOTYKAMY, dopoki system nie potwierdzi, ze tam
+//     jestesmy: podniesione wczesniej przychodzi do nas, zamiast zabrac nas do siebie.
 //
-// Niezmiennik: **wynik sprawdzamy, a nie zakladamy**. Kazde przelaczenie konczy
-// pytaniem do systemu, ktore okno jest teraz na wierzchu. Zalozenie, ze „skoro
-// funkcja zwrocila zero, to sie udalo", kosztowalo tydzien szukania nie tam.
+// Pol dotyka wylacznie glowny watek.
 
 enum Wierzch {
-    /// Wywolywane WYLACZNIE po potwierdzonym przelaczeniu.
-    ///
-    /// Historia uzycia decyduje o kolejnosci kart, wiec zapisanie wyboru, ktory
-    /// sie nie powiodl, przestawia liste bez powodu: przy szybkim ponownym ⌘⇥
-    /// karty widocznie skacza, a pierwsza pozycja nie jest tam, gdzie czlowiek
-    /// jej sie spodziewa. Zapisujemy dopiero fakt, nie zamiar.
+    /// Wywolywane WYLACZNIE po potwierdzonym przelaczeniu. Historia uzycia decyduje
+    /// o kolejnosci kart, wiec zapisujemy fakt, a nie zamiar.
     static var poUdanymPrzelaczeniu: ((CGWindowID, pid_t) -> Void)?
 
-    /// Ile czekamy, zanim wydamy oknu polecenie podniesienia. Aplikacja potrzebuje
-    /// chwili, zeby stac sie ta na wierzchu; bez tej przerwy podniesienie trafia
-    /// w program, ktory jeszcze nie jest aktywny, i przepada.
-    private static let przerwaPoAktywacji = 0.12
-    /// Po tylu sekundach pytamy system, czy naprawde sie udalo.
-    private static let przerwaPrzedSprawdzeniem = 0.30
+    private struct Zlecenie {
+        let numer: Int
+        let okno: CGWindowID
+        let pid: pid_t
+        var uchwyt: AXUIElement?
+        let zminimalizowane: Bool
+        let poczatek = CFAbsoluteTimeGetCurrent()
+        var przeskoki = 0
+    }
 
-    /// Numer okna, ktore jest teraz na samym wierzchu. Pytamy o to spis systemowy,
-    /// bo tylko on zna kolejnosc rysowania - `frontmostApplication` mowi o PROGRAMIE,
-    /// a przy dwoch oknach tego samego programu to za malo, zeby cokolwiek stwierdzic.
-    static func czoloOkna() -> CGWindowID? {
+    private struct Przeskok {
+        let cel: SpaceID
+        let poczatek = CFAbsoluteTimeGetCurrent()
+        var ponowiony = false
+        var zapasowy = false
+    }
+
+    private static var biezace: Zlecenie?
+    private static var przeskok: Przeskok?
+    /// Numer najnowszego zlecenia, czytany takze przez kolejke robocza.
+    private static let najnowsze = OSAllocatedUnfairLock(initialState: 0)
+    private static let kolejka = DispatchQueue(label: "pl.klyo.switcher.wierzch", qos: .userInteractive,
+                                               attributes: .concurrent)
+    private static let cierpliwosc: Float = 0.35
+
+    /// Okno, na ktore wlasnie przechodzimy. Kolejne ⌘⇥ liczy od niego, a nie od okna,
+    /// ktore za chwile zniknie: dwa szybkie nacisniecia wracaja tam, skad wyszly.
+    static var wDrodze: (okno: CGWindowID, pid: pid_t)? {
+        biezace.map { ($0.okno, $0.pid) }
+    }
+
+    /// Czlowiek wybral cos innego - starsze zlecenie nie ma juz nic do zrobienia.
+    static func porzuc() {
+        najnowsze.withLock { $0 &+= 1 }
+        biezace = nil
+    }
+
+    private static func aktualne(_ z: Zlecenie) -> Bool { najnowsze.withLock { $0 } == z.numer }
+
+    // MARK: Co jest na wierzchu
+
+    /// Okno, do ktorego da sie wrocic: na zwyklej warstwie, widoczne i wieksze niz dymek.
+    static func zwykleOkno(_ wpis: [String: Any]) -> Bool {
+        guard (wpis[kCGWindowLayer as String] as? Int) == 0,
+              (wpis[kCGWindowAlpha as String] as? Double ?? 1) > 0.01 else { return false }
+        guard let ramka = wpis[kCGWindowBounds as String] as? [String: Any],
+              let szerokosc = ramka["Width"] as? Double, let wysokosc = ramka["Height"] as? Double else { return true }
+        return szerokosc >= 96 && wysokosc >= 64
+    }
+
+    /// Okna widoczne na ekranie, od wierzchu. Pytamy spis systemowy, bo tylko on zna
+    /// kolejnosc rysowania - `frontmostApplication` mowi o PROGRAMIE.
+    private static func naEkranie() -> [(okno: CGWindowID, pid: pid_t)] {
         guard let lista = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
-                                                     kCGNullWindowID) as? [[String: Any]] else { return nil }
-        for wpis in lista {
-            guard let warstwa = wpis[kCGWindowLayer as String] as? Int, warstwa == 0 else { continue }
-            guard let numer = wpis[kCGWindowNumber as String] as? CGWindowID else { continue }
-            return numer
-        }
-        return nil
-    }
-
-    /// Postawienie okna na wierzchu wraz z wystawieniem jego programu.
-    /// `dopilnuj` mowi, czy po wszystkim sprawdzic wynik i w razie czego powtorzyc.
-    static func podnies(window: AXUIElement, windowID: CGWindowID, pid: pid_t, dopilnuj: Bool = true) {
-        let axApp = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(axApp, 0.35)
-
-        // KOLEJNOSC MA ZNACZENIE i to ona byla usterka „wychodza oba okna".
-        //
-        // `AXFrontmost = true` wystawia CALY PROGRAM, a macOS wynosi wtedy wszystkie
-        // jego okna nad okna cudze. Przy dwoch oknach VS Code na wierzch szly oba,
-        // choc czlowiek wybral jedno. Zmierzone 6 wrzesnia 2026 (macOS 26.6): trzy
-        // warianty z `AXFrontmost` - zawsze oba okna.
-        //
-        // Kliknieciu w Docku to sie nie zdarza, bo system wynosi wtedy okno GLOWNE
-        // programu. Wystarczy wiec najpierw powiedziec programowi, ktore okno jest
-        // glowne (AXMain / AXMainWindow / AXFocusedWindow + AXRaise), a DOPIERO
-        // POTEM aktywowac program droga systemowa. Zmierzone dwa razy z rzedu, raz
-        // dla kazdego z dwoch okien Code: na wierzchu ladowalo tylko wybrane,
-        // drugie zostawalo pod oknem innego programu.
-        wskazOkno(axApp: axApp, window: window)
-
-        DispatchQueue.main.asyncAfter(deadline: .now() + przerwaPoAktywacji) {
-            WindowActivator.activateApp(pid: pid)
-            guard dopilnuj else { return }
-            sprawdzWynik(window: window, windowID: windowID, pid: pid, proba: 1)
+                                                     kCGNullWindowID) as? [[String: Any]] else { return [] }
+        return lista.compactMap { wpis in
+            guard zwykleOkno(wpis), let numer = wpis[kCGWindowNumber as String] as? CGWindowID,
+                  let pid = wpis[kCGWindowOwnerPID as String] as? pid_t else { return nil }
+            return (numer, pid)
         }
     }
 
-    /// Okno, ktorego Accessibility nie oddalo przy zbieraniu listy (zdarza sie oknom
-    /// z innych biurek i programom, ktore odpowiadaja wolno). Mamy tylko numer okna.
-    ///
-    /// Wystawiamy program na wierzch i pytamy o jego okna JESZCZE RAZ - aktywny
-    /// program oddaje je czesciej niz uspiony. Gdy dalej ich nie ma, zostaje sama
-    /// aktywacja programu, ale wynik i tak sprawdzamy: dotad ta droga konczyla sie
-    /// cisza i to ona odpowiadala za pozycje listy, ktore „nic nie robily".
-    static func podniesProces(windowID: CGWindowID, pid: pid_t) {
-        let axApp = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(axApp, 0.35)
-        // Bez uchwytu do okna nie ma czego wskazac jako glowne - zostaje wystawienie
-        // programu. Gdy uchwyt sie pojawi (nizej), idziemy juz droga „wskaz i aktywuj".
-        AXUIElementSetAttributeValue(axApp, AXKey.frontmost as CFString, kCFBooleanTrue)
+    /// Numer okna na samym wierzchu; z `pid` - wierzchnie okno tego programu.
+    static func czoloOkna(pid: pid_t? = nil) -> CGWindowID? {
+        naEkranie().first { pid == nil || $0.pid == pid }?.okno
+    }
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + przerwaPoAktywacji) {
-            if let okna = axElements(axApp, AXKey.windows),
-               let dopasowane = okna.first(where: { axWindowID($0) == windowID }) {
-                DziennikBiurek.zapisz("okno \(windowID) znalezione w Accessibility po wystawieniu programu")
-                wskazOkno(axApp: axApp, window: dopasowane)
-                sprawdzWynik(window: dopasowane, windowID: windowID, pid: pid, proba: 1)
+    // MARK: Zlecenie
+
+    static func przelacz(okno: CGWindowID, pid: pid_t, uchwyt: AXUIElement?, zminimalizowane: Bool) {
+        let numer = najnowsze.withLock { stan -> Int in stan &+= 1; return stan }
+        let z = Zlecenie(numer: numer, okno: okno, pid: pid,
+                         uchwyt: uchwyt ?? SpisAX.shared.okno(okno, pid: pid)?.uchwyt,
+                         zminimalizowane: zminimalizowane)
+        if let app = NSRunningApplication(processIdentifier: pid), app.isHidden { app.unhide() }
+
+        guard okno != 0 else {
+            // Okno bez numeru: nie ma czego sprawdzic ani na ktorym biurku stoi.
+            biezace = nil
+            wskaz(z) { WindowActivator.activateApp(pid: pid) }
+            poUdanymPrzelaczeniu?(0, pid)
+            return
+        }
+        biezace = z
+        // Trwa przejscie na inne biurko, zlecone przed chwila. Pytanie „gdzie jestesmy"
+        // dostaloby teraz odpowiedz sprzed przejscia, wiec czekamy na jego koniec -
+        // `pilnujPrzeskoku` samo podejmie najnowsze zlecenie.
+        if przeskok == nil { idz(z) }
+    }
+
+    /// Droga zalezy od tego, czy okno stoi na biurku, na ktore patrzy czlowiek.
+    private static func idz(_ z: Zlecenie) {
+        guard aktualne(z) else { return }
+        let mapa = Spaces.map()
+        if mapa.isAvailable, let biurko = Spaces.space(of: z.okno), !mapa.current.contains(biurko) {
+            if z.przeskoki < 2 { przejdz(z, na: biurko, mapa: mapa) } else { zakoncz(z, udane: false, proba: 0) }
+        } else {
+            podnies(z, proba: 1)
+        }
+    }
+
+    // MARK: To samo biurko
+
+    /// Po ilu sekundach od polecenia zakladamy, ze trzeba je powtorzyc.
+    private static let cierpliwoscProby: [Double] = [0.12, 0.25, 0.45]
+
+    private static func podnies(_ z: Zlecenie, proba: Int) {
+        guard aktualne(z) else { return }
+        // Serwer okien umie wystawic jedno konkretne okno i nie pyta przy tym programu
+        // o zdanie - dziala wiec takze wtedy, gdy program akurat nie odpowiada.
+        WindowFocus.bring(windowID: z.okno, pid: z.pid)
+        // Program musi sam wiedziec, ktore z jego okien jest glowne - inaczej klawiatura
+        // trafia do poprzedniego. Dopiero po tym zwykla aktywacja: w odwrotnej kolejnosci
+        // macOS wynosi na wierzch WSZYSTKIE okna programu.
+        wskaz(z) {
+            guard aktualne(z), proba > 1 || !naWierzchu(z) else { return }
+            WindowActivator.activateApp(pid: z.pid)
+        }
+        pilnuj(z, proba: proba, do: CFAbsoluteTimeGetCurrent() + cierpliwoscProby[proba - 1])
+    }
+
+    private static func wskaz(_ z: Zlecenie, potem: @escaping () -> Void) {
+        guard let uchwyt = z.uchwyt else { potem(); return }
+        kolejka.async {
+            guard z.okno == 0 || aktualne(z) else { return }
+            let program = AXUIElementCreateApplication(z.pid)
+            AXUIElementSetMessagingTimeout(program, cierpliwosc)
+            AXUIElementSetMessagingTimeout(uchwyt, cierpliwosc)
+            if z.zminimalizowane {
+                AXUIElementSetAttributeValue(uchwyt, AXKey.minimized as CFString, kCFBooleanFalse)
+            }
+            // Pierwsza odmowa z powodu ciszy konczy rozmowe: kolejne pytania do programu,
+            // ktory nie odpowiada, tylko opoznilyby wszystko o nastepne 0,35 s.
+            let wynik = AXUIElementSetAttributeValue(uchwyt, AXKey.main as CFString, kCFBooleanTrue)
+            if wynik != .cannotComplete, z.okno == 0 || aktualne(z) {
+                AXUIElementSetAttributeValue(program, AXKey.focusedWindow as CFString, uchwyt)
+                AXUIElementPerformAction(uchwyt, AXKey.raise as CFString)
+            }
+            DispatchQueue.main.async(execute: potem)
+        }
+    }
+
+    private static func naWierzchu(_ z: Zlecenie) -> Bool {
+        czoloOkna() == z.okno && NSWorkspace.shared.frontmostApplication?.processIdentifier == z.pid
+    }
+
+    private static func pilnuj(_ z: Zlecenie, proba: Int, do koniec: CFAbsoluteTime) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.025) {
+            guard aktualne(z) else { return }
+            if naWierzchu(z) { zakoncz(z, udane: true, proba: proba); return }
+            guard CFAbsoluteTimeGetCurrent() > koniec else { pilnuj(z, proba: proba, do: koniec); return }
+
+            // Nad wybranym oknem stoi inne okno TEGO SAMEGO programu, na przyklad pytanie
+            // o zapis. Program jest na wierzchu i pokazuje to, co chcial pokazac.
+            let widoczne = naEkranie()
+            if proba > 1, widoczne.first?.pid == z.pid, widoczne.contains(where: { $0.okno == z.okno }) {
+                zakoncz(z, udane: true, proba: proba)
                 return
             }
-            sprawdzSamProces(windowID: windowID, pid: pid)
-        }
-    }
-
-    /// Sprawdzenie wyniku, gdy nie mamy uchwytu do okna - zostaje pytanie „czy na
-    /// wierzchu jest to, o co prosilismy" i jedna proba drogą systemową.
-    private static func sprawdzSamProces(windowID: CGWindowID, pid: pid_t) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + przerwaPrzedSprawdzeniem) {
-            if czoloOkna() == windowID {
-                DziennikBiurek.zapisz("przelaczenie na okno \(windowID) (pid \(pid)): UDANE (bez uchwytu AX)")
-                poUdanymPrzelaczeniu?(windowID, pid)
-                return
-            }
-            WindowActivator.activateApp(pid: pid)
-            DispatchQueue.main.asyncAfter(deadline: .now() + przerwaPrzedSprawdzeniem) {
-                let czolo = czoloOkna()
-                DziennikBiurek.zapisz("""
-                    przelaczenie na okno \(windowID) (pid \(pid)): \
-                    \(czolo == windowID ? "UDANE po aktywacji programu" : "NIEUDANE - na wierzchu \(czolo.map(String.init) ?? "nieznane")") \
-                    (program bez uchwytu AX do tego okna)
-                    """)
-                if czolo == windowID { poUdanymPrzelaczeniu?(windowID, pid) }
+            guard proba < cierpliwoscProby.count else { zakoncz(z, udane: false, proba: proba); return }
+            var nastepne = z
+            if nastepne.uchwyt == nil { nastepne.uchwyt = SpisAX.shared.okno(z.okno, pid: z.pid)?.uchwyt }
+            // Okno wyjete z Docka potrafi stanac na biurku, z ktorego je schowano.
+            let mapa = Spaces.map()
+            if mapa.isAvailable, let biurko = Spaces.space(of: z.okno), !mapa.current.contains(biurko) {
+                idz(nastepne)
+            } else {
+                podnies(nastepne, proba: proba + 1)
             }
         }
     }
 
-    /// Trzy polecenia, ktore mowia programowi „to okno jest teraz glowne".
-    /// Osobno, bo powtarzamy je przy drugiej probie.
-    private static func wskazOkno(axApp: AXUIElement, window: AXUIElement) {
-        AXUIElementSetAttributeValue(window, AXKey.main as CFString, kCFBooleanTrue)
-        AXUIElementSetAttributeValue(axApp, AXKey.mainWindow as CFString, window)
-        AXUIElementSetAttributeValue(axApp, AXKey.focusedWindow as CFString, window)
-        AXUIElementPerformAction(window, AXKey.raise as CFString)
+    private static func zakoncz(_ z: Zlecenie, udane: Bool, proba: Int) {
+        guard aktualne(z) else { return }
+        biezace = nil
+        let ms = Int((CFAbsoluteTimeGetCurrent() - z.poczatek) * 1000)
+        DziennikBiurek.zapisz("okno \(z.okno) (pid \(z.pid)): \(udane ? "UDANE" : "NIEUDANE") po \(ms) ms"
+            + " (proba \(proba)\(z.przeskoki > 0 ? ", przez inne biurko" : "")\(z.uchwyt == nil ? ", bez uchwytu" : ""))")
+        if udane {
+            poUdanymPrzelaczeniu?(z.okno, z.pid)
+            return
+        }
+        // Cisza w tym miejscu wyglada jak usterka przelacznika.
+        let nazwa = NSRunningApplication(processIdentifier: z.pid)?.localizedName ?? "Program"
+        ToastPresenter.shared.show("\(nazwa) teraz nie odpowiada", symbol: "hourglass")
     }
 
-    /// Sprawdzenie wyniku po numerze OKNA, nie po nazwie programu.
-    ///
-    /// Pierwsza proba nieudana -> powtarzamy to samo (aplikacja mogla jeszcze nie
-    /// byc na wierzchu). Druga nieudana -> zostaje droga systemowa, ktora umie
-    /// wystawic program, choc nie umie wybrac okna. Trzecia nieudana konczy sie
-    /// wpisem w dzienniku - cicho nie znikamy.
-    private static func sprawdzWynik(window: AXUIElement, windowID: CGWindowID, pid: pid_t, proba: Int) {
-        DispatchQueue.main.asyncAfter(deadline: .now() + przerwaPrzedSprawdzeniem) {
-            let czolo = czoloOkna()
-            if czolo == windowID {
-                DziennikBiurek.zapisz("przelaczenie na okno \(windowID) (pid \(pid)): UDANE (proba \(proba))")
-                poUdanymPrzelaczeniu?(windowID, pid)
+    // MARK: Inne biurko
+    //
+    // PRZENOSIMY CZLOWIEKA, NIGDY OKNO - decyzja wlasciciela projektu po tym, jak dawna
+    // wersja porozrzucala mu okna po biurkach. Przejscie wykonuje sam macOS swoim skrotem
+    // „Przelacz na Biurko N"; biurka bez numeru (pelny ekran) przelacza serwer okien.
+
+    private static func przejdz(_ z: Zlecenie, na cel: SpaceID, mapa: SpaceMap) {
+        var w = z
+        w.przeskoki += 1
+        biezace = w
+        przeskok = Przeskok(cel: cel)
+        let zrodlo = mapa.current.first
+        let poprzedni = NSWorkspace.shared.frontmostApplication?.processIdentifier
+        let numer = mapa.desktopNumbers[cel]
+        if numer == nil || !SkrotyBiurekSystemu.przejdzNaBiurko(numer: numer!) {
+            WindowFocus.bring(windowID: z.okno, pid: z.pid)
+        }
+        pilnujPrzeskoku(numer: numer, zrodlo: zrodlo, poprzedni: poprzedni, pid: z.pid)
+    }
+
+    private static func pilnujPrzeskoku(numer: Int?, zrodlo: SpaceID?, poprzedni: pid_t?, pid: pid_t) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) {
+            guard var p = przeskok else { return }
+            if Spaces.map().current.contains(p.cel) {
+                przeskok = nil
+                // Przeskok zapisuje nasz wybor jako „program na wierzchu" takze na biurku,
+                // z ktorego wyszlismy. Bez cofniecia tego po powrocie czekaloby tam inne okno.
+                if let zrodlo, let poprzedni, poprzedni != pid {
+                    WindowFocus.przywrocPoprzednieBiurko(space: zrodlo, pid: poprzedni)
+                }
+                if let z = biezace { idz(z) }
                 return
             }
-            switch proba {
-            case 1:
-                DziennikBiurek.zapisz("""
-                    przelaczenie na okno \(windowID) (pid \(pid)): na wierzchu jest \
-                    \(czolo.map(String.init) ?? "nieznane") - powtarzam
-                    """)
-                let axApp = AXUIElementCreateApplication(pid)
-                AXUIElementSetMessagingTimeout(axApp, 0.35)
-                wskazOkno(axApp: axApp, window: window)
+            let minelo = CFAbsoluteTimeGetCurrent() - p.poczatek
+            if minelo > 0.5, !p.ponowiony {
+                p.ponowiony = true
+                przeskok = p
+                if let numer { SkrotyBiurekSystemu.przejdzNaBiurko(numer: numer, spokojnie: true) }
+            } else if minelo > 1.1, !p.zapasowy {
+                p.zapasowy = true
+                przeskok = p
                 WindowActivator.activateApp(pid: pid)
-                sprawdzWynik(window: window, windowID: windowID, pid: pid, proba: 2)
-            case 2:
-                DziennikBiurek.zapisz("przelaczenie na okno \(windowID): druga proba nie wyszla - droga systemowa")
-                WindowActivator.activateApp(pid: pid)
-                AXUIElementPerformAction(window, AXKey.raise as CFString)
-                sprawdzWynik(window: window, windowID: windowID, pid: pid, proba: 3)
-            default:
-                DziennikBiurek.zapisz("""
-                    przelaczenie na okno \(windowID) (pid \(pid)): NIEUDANE - na wierzchu \
-                    \(czolo.map(String.init) ?? "nieznane")
-                    """)
+            } else if minelo > 1.9 {
+                przeskok = nil
+                guard let z = biezace else { return }
+                biezace = nil
+                DziennikBiurek.zapisz("okno \(z.okno): biurko \(p.cel) NIE potwierdzone. \(DziennikBiurek.stanBiurek())")
+                ToastPresenter.shared.show("macOS nie przeszedł na biurko z tym oknem", symbol: "rectangle.on.rectangle")
+                return
             }
+            pilnujPrzeskoku(numer: numer, zrodlo: zrodlo, poprzedni: poprzedni, pid: pid)
         }
     }
 }

@@ -17,6 +17,10 @@ on:
         description: "Wersja, do której aktualizujemy (np. 1.11.0)"
         required: true
         default: "1.11.0"
+      maszyna:
+        description: "macos-15 (Apple), macos-15-intel (Intel) albo macos-26"
+        required: false
+        default: "macos-15"
   push:
     paths: ["src/aktualizuj.sh", ".github/workflows/sprawdz-aktualizacje.yml"]
 
@@ -25,7 +29,7 @@ permissions:
 
 jobs:
   sprawdz:
-    runs-on: macos-15
+    runs-on: ${{ github.event.inputs.maszyna || 'macos-15' }}
     env:
       STARA: ${{ github.event.inputs.stara || '1.10.0' }}
       NOWA: ${{ github.event.inputs.nowa || '1.11.0' }}

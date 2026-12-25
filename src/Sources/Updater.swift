@@ -279,7 +279,7 @@ final class Updater {
     private func podmien(paczka: URL, oczekiwanaSuma: String?, wersja: String) {
         guard let skrypt = Bundle.main.url(forResource: "aktualizuj", withExtension: "sh") else {
             isInstalling = false
-            ToastPresenter.shared.show("Brakuje skryptu aktualizacji — pobierz nową wersję ze strony.",
+            ToastPresenter.shared.show("Brakuje skryptu aktualizacji. Pobierz nową wersję ze strony.",
                                        symbol: "exclamationmark.triangle.fill")
             return
         }
@@ -302,7 +302,7 @@ final class Updater {
             ToastPresenter.shared.show("Nie udało się uruchomić aktualizacji.", symbol: "exclamationmark.triangle.fill")
             return
         }
-        ToastPresenter.shared.show("Podmieniam program — za chwilę wystartuje wersja \(wersja).",
+        ToastPresenter.shared.show("Podmieniam program. Za chwilę wystartuje wersja \(wersja).",
                                    symbol: "arrow.triangle.2.circlepath")
     }
 
@@ -324,7 +324,7 @@ final class Updater {
             ToastPresenter.shared.show("Nie udało się uruchomić aktualizacji.", symbol: "exclamationmark.triangle.fill")
             return
         }
-        ToastPresenter.shared.show("Buduję nową wersję (do 2 minut) — przeładuje się sama po zbudowaniu.", symbol: "gearshape.2.fill")
+        ToastPresenter.shared.show("Buduję nową wersję (do 2 minut). Przeładuje się sama po zbudowaniu.", symbol: "gearshape.2.fill")
         // Gdy budowa sie nie powiedzie, ta wersja dziala dalej - po chwili odblokowujemy
         // ponowna probe, zeby uzytkownik nie musial restartowac aplikacji.
         DispatchQueue.main.asyncAfter(deadline: .now() + 180) { [weak self] in

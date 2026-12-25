@@ -177,7 +177,7 @@ if [ -e "${ustepujaca}" ]; then
   done
 fi
 if [ "${uruchomione}" = "1" ]; then
-  /usr/bin/osascript -e 'display notification "Aktualizacja się nie powiodła — pracujesz na poprzedniej wersji. Nic nie zginęło." with title "Klyo Switcher"' 2>/dev/null || true
+  /usr/bin/osascript -e 'display notification "Aktualizacja się nie powiodła. Pracujesz dalej na poprzedniej wersji, nic nie zginęło." with title "Klyo Switcher"' 2>/dev/null || true
   powiedz "PRZYWRÓCONO POPRZEDNIĄ"
 else
   /usr/bin/osascript -e 'display notification "Program nie wystartował po aktualizacji. Otwórz Klyo Switcher z katalogu Programy." with title "Klyo Switcher"' 2>/dev/null || true

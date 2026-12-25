@@ -101,6 +101,7 @@ extension Wklejanie {
             }
             schowek.clearContents()
             schowek.setString(przerobiony, forType: .string)
+            HistoriaSchowka.shared.pominBiezacy()
         }
         wyslijZPodmiana(pomijanie: pomijanie, przywroc: trzebaZmienic ? przywroc : nil)
     }
@@ -110,6 +111,7 @@ extension Wklejanie {
     private static func wyslijZPodmiana(pomijanie: @escaping (Bool) -> Void,
                                     przywroc: [(NSPasteboard.PasteboardType, Data)]?) {
         pomijanie(true)
+        let podmieniony = NSPasteboard.general.changeCount
         let v: CGKeyCode = 9
         let zrodlo = CGEventSource(stateID: .combinedSessionState)
         let dol = CGEvent(keyboardEventSource: zrodlo, virtualKey: v, keyDown: true)
@@ -125,10 +127,14 @@ extension Wklejanie {
             pomijanie(false)
             guard let przywroc, !przywroc.isEmpty else { return }
             let schowek = NSPasteboard.general
+            // Czlowiek zdazyl skopiowac cos nowego - to jest teraz wazniejsze niz oddanie
+            // tego, co bylo wczesniej.
+            guard schowek.changeCount == podmieniony else { return }
             schowek.clearContents()
             for (typ, dane) in przywroc {
                 schowek.setData(dane, forType: typ)
             }
+            HistoriaSchowka.shared.pominBiezacy()
         }
     }
 }

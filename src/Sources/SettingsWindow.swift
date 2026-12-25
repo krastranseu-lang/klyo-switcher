@@ -2,8 +2,11 @@ import AppKit
 import SwiftUI
 
 enum SettingsTab: String, Hashable, CaseIterable, Identifiable {
+    static var widoczne: [SettingsTab] { allCases.filter { $0 != .telefon || Settings.telefonWidoczny } }
+
     case general
     case schowek
+    case telefon
     case audio
     case browsers
     case screenshots
@@ -16,6 +19,7 @@ enum SettingsTab: String, Hashable, CaseIterable, Identifiable {
         switch self {
         case .general: return "Ogólne"
         case .schowek: return "Schowek"
+        case .telefon: return "Telefon"
         case .audio: return "Dźwięk"
         case .browsers: return "Przeglądarki"
         case .screenshots: return "Zrzuty ekranu"
@@ -28,6 +32,7 @@ enum SettingsTab: String, Hashable, CaseIterable, Identifiable {
         switch self {
         case .general: return "gearshape"
         case .schowek: return "doc.on.clipboard"
+        case .telefon: return "iphone"
         case .audio: return "speaker.wave.2"
         case .browsers: return "safari"
         case .screenshots: return "camera.viewfinder"
@@ -45,6 +50,7 @@ enum SettingsTab: String, Hashable, CaseIterable, Identifiable {
         switch self {
         case .general: return Color(nsColor: .systemGray)
         case .schowek: return Color(nsColor: .systemOrange)
+        case .telefon: return Color(nsColor: .systemIndigo)
         case .audio: return Color(nsColor: .systemPink)
         case .browsers: return Color(nsColor: .systemBlue)
         case .screenshots: return Color(nsColor: .systemGreen)
@@ -58,7 +64,8 @@ enum SettingsTab: String, Hashable, CaseIterable, Identifiable {
     var opis: String {
         switch self {
         case .general: return "Skrót przełącznika, biurka, wygląd listy, autostart"
-        case .schowek: return "Historia kopiowania i wklejanie bez formatowania"
+        case .schowek: return "Historia kopiowania, ulubione, prywatność i wklejanie bez formatowania"
+        case .telefon: return "Podgląd okien i sterowanie Makiem z iPhone'a"
         case .audio: return "Co gra, wyciszanie po jednym programie, mikser"
         case .browsers: return "Czy pokazywać karty przeglądarek"
         case .screenshots: return "Zrzut zaznaczonego fragmentu i kompresja"
@@ -93,7 +100,7 @@ final class SettingsWindowController: NSObject, NSWindowDelegate {
                 backing: .buffered,
                 defer: false
             )
-            created.title = "\(AppInfo.name) — Ustawienia"
+            created.title = "Ustawienia: \(AppInfo.name)"
             created.contentView = hosting
             created.isReleasedWhenClosed = false
             created.delegate = self
@@ -176,6 +183,9 @@ final class SettingsStore: ObservableObject {
     /// Po ilu dniach wpis znika sam. 0 = trzymamy bez konca.
     @Published var dniHistorii: Int = 7 { didSet { commit { Settings.dniHistoriiSchowka = dniHistorii } } }
     @Published var skrotSchowka: KeyCombo = .unset { didSet { commit { Settings.skrotHistoriiSchowka = skrotSchowka } } }
+    @Published var czytajObrazy: Bool = true { didSet { commit { Settings.czytajTekstZObrazow = czytajObrazy } } }
+    /// Programy, z ktorych historia nic nie zapisuje.
+    @Published var pomijane: [String] = [] { didSet { commit { Settings.pomijaneWSchowku = pomijane } } }
     @Published var skrotCzysty: KeyCombo = .unset { didSet { commit { Settings.skrotCzystegoTekstu = skrotCzysty } } }
 
     // Przerabianie wklejanej tresci. Kazda zmiana idzie od razu do podsluchu
@@ -244,6 +254,8 @@ final class SettingsStore: ObservableObject {
         limitHistorii = Settings.limitHistoriiSchowka
         dniHistorii = Settings.dniHistoriiSchowka
         skrotSchowka = Settings.skrotHistoriiSchowka
+        czytajObrazy = Settings.czytajTekstZObrazow
+        pomijane = Settings.pomijaneWSchowku
         skrotCzysty = Settings.skrotCzystegoTekstu
         wklejajCzysty = Settings.wklejajCzystyTekst
         wklejajPrzycinaj = Settings.wklejajPrzycinaj
@@ -393,6 +405,7 @@ struct KeyRecorder: View {
 struct SettingsView: View {
     @ObservedObject var store: SettingsStore
     @State private var szukaj = ""
+    @State private var czyszczenie = false
     /// Licznik odświeżania zgód. Zgody zmieniają się POZA programem (w Ustawieniach
     /// systemowych), więc bez pytania co chwilę okno pokazywałoby stan sprzed zmiany.
     @State private var odswiezZgody = 0
@@ -401,13 +414,13 @@ struct SettingsView: View {
     /// („autostart"), a nie kategorię, w której ją schowaliśmy.
     private var widoczneSekcje: [SettingsTab] {
         let fraza = szukaj.trimmingCharacters(in: .whitespaces).lowercased()
-        guard !fraza.isEmpty else { return SettingsTab.allCases }
-        let znalezione = SettingsTab.allCases.filter {
+        guard !fraza.isEmpty else { return SettingsTab.widoczne }
+        let znalezione = SettingsTab.widoczne.filter {
             $0.nazwa.lowercased().contains(fraza) || $0.opis.lowercased().contains(fraza)
         }
         // Pusty wynik wyszukiwania nie może zostawić pustego paska bocznego —
         // wtedy okno wygląda na zepsute. Lepiej pokazać wszystko.
-        return znalezione.isEmpty ? SettingsTab.allCases : znalezione
+        return znalezione.isEmpty ? SettingsTab.widoczne : znalezione
     }
 
     var body: some View {
@@ -506,6 +519,7 @@ struct SettingsView: View {
         switch store.tab {
         case .general: general
         case .schowek: schowek
+        case .telefon: UstawieniaTelefonu()
         case .audio: audio
         case .browsers: browsers
         case .screenshots: screenshots
@@ -559,17 +573,17 @@ struct SettingsView: View {
                             // przeskoku. Bez niego pozostaje zgadywanie.
                             NSPasteboard.general.clearContents()
                             NSPasteboard.general.setString(DziennikBiurek.tresc(), forType: .string)
-                            ToastPresenter.shared.show("Raport skopiowany — wklej go w wiadomości.",
+                            ToastPresenter.shared.show("Raport skopiowany. Wklej go w wiadomości.",
                                                        symbol: "doc.on.clipboard")
                         }
                         .controlSize(.small)
-                        Text("Gdy przełączanie biurek nie działa — skopiuj i przyślij.")
+                        Text("Gdy przełączanie biurek nie działa, skopiuj i przyślij.")
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
                     Text(store.przelaczajBiurka
-                         ? "Wybór okna z innego biurka przenosi Cię na tamto biurko. Program włącza w tym celu systemowe skróty „Przełącz na Biurko 1…9” (Ctrl+1…9, Ustawienia → Klawiatura → Skróty → Mission Control) i nimi prosi macOS o przejście — jak z klawiatury."
-                         : "Wyłączone: wybór okna z innego biurka NIE zmieni biurka. To ograniczenie systemu, nie programu — macOS pyta o tę zgodę raz i zapamiętuje ją dla wszystkich programów.")
+                         ? "Wybór okna z innego biurka przenosi Cię na tamto biurko. Program włącza w tym celu systemowe skróty „Przełącz na Biurko 1…9” (Ctrl+1…9, Ustawienia → Klawiatura → Skróty → Mission Control) i nimi prosi macOS o przejście, jak z klawiatury."
+                         : "Wyłączone: wybór okna z innego biurka NIE zmieni biurka. To ograniczenie systemu, nie programu: macOS pyta o tę zgodę raz i zapamiętuje ją dla wszystkich programów.")
                         .font(.caption)
                         .foregroundStyle(store.przelaczajBiurka ? .secondary : Color.orange)
                         .fixedSize(horizontal: false, vertical: true)
@@ -581,14 +595,14 @@ struct SettingsView: View {
                                        czasMs: $store.akcjeCzas)
                 }
 
-                section("Pod kursorem") {
+                section("Podgląd okna") {
                     WyborTrybuPodgladu(wybor: $store.trybPodgladu)
                 }
 
                 section("Wygląd listy") {
                     Toggle("Miniatury podglądu okien zamiast ikon", isOn: $store.thumbnails)
                     Text(Permissions.screenRecordingGranted
-                         ? "Zgoda „Nagrywanie ekranu” jest nadana — karty pokazują zrzut okna w całości."
+                         ? "Zgoda „Nagrywanie ekranu” jest nadana, więc karty pokazują zrzut okna w całości."
                          : "Miniatury wymagają zgody „Nagrywanie ekranu”; bez niej karty pokazują ikony. Włączenie od razu ją zaproponuje.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -628,7 +642,7 @@ struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         wierszZgody(
                             nazwa: "Dostępność",
-                            opis: "Bez niej ⌘ Tab nie dochodzi do programu — system pokazuje swój przełącznik.",
+                            opis: "Bez niej ⌘ Tab nie dochodzi do programu i system pokazuje swój przełącznik.",
                             stan: Permissions.accessibilityGranted ? .nadana : .brak,
                             akcja: Permissions.openAccessibilitySettings
                         )
@@ -642,7 +656,7 @@ struct SettingsView: View {
                         ForEach(zgodyPrzegladarek(), id: \.bundleID) { zgoda in
                             Divider().opacity(0.4)
                             wierszZgody(
-                                nazwa: "Automatyzacja — \(zgoda.nazwa)",
+                                nazwa: "Automatyzacja: \(zgoda.nazwa)",
                                 opis: zgoda.opis,
                                 stan: zgoda.stan,
                                 akcja: Permissions.openAutomationSettings
@@ -690,7 +704,7 @@ struct SettingsView: View {
 
                 if store.browserMode.usesTabs {
                     section("Uwaga") {
-                        Text("Odczyt kart wymaga zgody „Automatyzacja” dla każdej przeglądarki. W trybie „tylko okna” aplikacja nie wysyła do przeglądarek żadnych zapytań — tytuł okna i tak jest tytułem aktywnej karty.")
+                        Text("Odczyt kart wymaga zgody „Automatyzacja” dla każdej przeglądarki. W trybie „tylko okna” aplikacja nie wysyła do przeglądarek żadnych zapytań, bo tytuł okna i tak jest tytułem aktywnej karty.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -704,7 +718,7 @@ struct SettingsView: View {
         if SkyLight.canReadSpaces && SkyLight.canBringWindows {
             return "Okno z innego biurka ma plakietkę „Biurko 2” (numer jak w Mission Control), a jego wybór przełącza biurko tak jak kliknięcie w Docku. Aplikacje pełnoekranowe mają plakietkę „Pełny ekran”."
         }
-        return "Ten macOS nie udostępnia informacji o biurkach. Okna spoza ekranu są oznaczone „Inne biurko”, a biurko przełącza sam system — o ile w ustawieniach Mission Control jest włączone „Przy przełączaniu na aplikację przełącz na biurko z jej otwartymi oknami”."
+        return "Ten macOS nie udostępnia informacji o biurkach. Okna spoza ekranu są oznaczone „Inne biurko”, a biurko przełącza sam system, o ile w ustawieniach Mission Control jest włączone „Przy przełączaniu na aplikację przełącz na biurko z jej otwartymi oknami”."
     }
 
     private var modeExplanation: String {
@@ -714,7 +728,7 @@ struct SettingsView: View {
         case .allTabs:
             return "Każda karta osobno. Przy kilkudziesięciu kartach lista robi się bardzo długa."
         case .recentTabs:
-            return "Każde okno pokazuje aktywną kartę i kilka ostatnio używanych — kompromis między jednym a wszystkim."
+            return "Każde okno pokazuje aktywną kartę i kilka ostatnio używanych."
         }
     }
 
@@ -732,7 +746,7 @@ struct SettingsView: View {
                         KeyRecorder(combo: store.skrotMiksera) { store.skrotMiksera = $0 }
                     }
                     .disabled(!store.mikserWlaczony)
-                    Text("Otwiera listę programów, które właśnie grają. Każdy z nich da się wyciszyć osobno, bez ruszania głośności całego komputera — i tak samo przywrócić.")
+                    Text("Otwiera listę programów, które właśnie grają. Każdy z nich da się wyciszyć osobno, bez ruszania głośności całego komputera, i tak samo przywrócić.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -740,7 +754,7 @@ struct SettingsView: View {
 
                 section("W przełączniku okien") {
                     Toggle("Pokazuj, które okno gra", isOn: $store.oznaczajGrajace)
-                    Text("Karta grającego programu dostaje głośnik — kliknięcie w niego wycisza, ⌘M robi to samo z klawiatury. Przeglądarki same dopisują 🔊 do tytułu grającej karty, więc widać nie tylko KTÓRY program, ale i która karta.")
+                    Text("Karta grającego programu dostaje głośnik. Kliknięcie w niego wycisza, ⌘M robi to samo z klawiatury. Przeglądarki same dopisują 🔊 do tytułu grającej karty, więc widać nie tylko KTÓRY program, ale i która karta.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -760,7 +774,7 @@ struct SettingsView: View {
                 }
 
                 section("Czego tu jeszcze nie ma") {
-                    Text("Suwaka głośności OSOBNO dla programu i pasm korektora. Żeby przyciszyć jeden program do 40 procent, trzeba przejąć jego dźwięk, przemnożyć próbki i wypuścić je własnym urządzeniem — to silnik, nie suwak. Suwak bez tego silnika wyglądałby na działający i nie robiłby nic, więc go tu nie ma.")
+                    Text("Suwaka głośności OSOBNO dla programu i pasm korektora. Żeby przyciszyć jeden program do 40 procent, trzeba przejąć jego dźwięk, przemnożyć próbki i wypuścić je własnym urządzeniem. To silnik, nie suwak. Suwak bez tego silnika wyglądałby na działający i nie robiłby nic, więc go tu nie ma.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -770,71 +784,52 @@ struct SettingsView: View {
     }
 
     private var schowek: some View {
-        Group {
-            VStack(alignment: .leading, spacing: 18) {
-                section("Wklejanie pod ⌘V") {
-                    Toggle("Wklejaj bez formatowania", isOn: $store.wklejajCzysty)
-                    Toggle("Przycinaj spacje i puste wiersze na końcach", isOn: $store.wklejajPrzycinaj)
-                    Toggle("Czyść adresy z doczepek śledzących (utm_…, fbclid)", isOn: $store.wklejajBezDoczepek)
-                    Text("""
-                        Zmiana dzieje się w chwili wklejania: program podmienia schowek, \
-                        wysyła ⌘V i od razu oddaje schowkowi to, co w nim było. Skopiowana \
-                        tabelka dalej wklei się z formatowaniem wszędzie indziej. \
-                        Gdy wszystkie trzy są wyłączone — a tak jest domyślnie — program \
-                        nie dotyka ⌘V w ogóle.
-                        """)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                section("Historia kopiowania") {
-                    Toggle("Zapamiętuj to, co kopiujesz", isOn: $store.historiaSchowka)
-                    HStack {
-                        Text("Skrót do historii")
-                        KeyRecorder(combo: store.skrotSchowka) { store.skrotSchowka = $0 }
-                    }
-                    .disabled(!store.historiaSchowka)
-                    Text("Otwiera listę skopiowanych rzeczy: pisz, żeby szukać, strzałki wybierają, Enter wkleja tam, gdzie właśnie piszesz. Obrazy i zrzuty ekranu pokazują się miniaturą.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                section("Wklejanie bez formatowania") {
+        VStack(alignment: .leading, spacing: 18) {
+            section("Historia i ulubione") {
+                Toggle("Zapamiętuj to, co kopiujesz", isOn: $store.historiaSchowka)
+                Group {
                     HStack {
                         Text("Skrót")
-                        KeyRecorder(combo: store.skrotCzysty) { store.skrotCzysty = $0 }
+                        KeyRecorder(combo: store.skrotSchowka) { store.skrotSchowka = $0 }
                     }
-                    Text("Wkleja to, co masz w schowku, jako czysty tekst — bez czcionki, koloru i tła ze strony, z której kopiowałeś. Działa w każdym programie, także w tych, które nie mają własnego „wklej i dopasuj styl”.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                section("Ile pamiętać") {
                     WyborOkresuHistorii(dni: $store.dniHistorii)
                     Stepper(value: $store.limitHistorii, in: 20...1000, step: 20) {
                         Text("Najwyżej \(store.limitHistorii) wpisów")
                     }
-                    .disabled(!store.historiaSchowka)
-                    Text("Przypięte wpisy zostają zawsze, niezależnie od tego limitu — od tego są przypięte. Historia leży wyłącznie na tym komputerze i nigdzie nie jest wysyłana.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    Toggle("Czytaj tekst z obrazów, żeby dało się je wyszukać i wkleić jako tekst", isOn: $store.czytajObrazy)
                 }
+                .disabled(!store.historiaSchowka)
+            }
 
-                section("Czego program nie zapisuje") {
-                    Text("Treści oznaczonej przez inny program jako poufna — tak robią menedżery haseł. Hasło skopiowane z takiego programu nie trafia do historii ani na dysk.")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Button("Wyczyść historię teraz") {
-                        HistoriaSchowka.shared.wyczysc()
-                    }
+            section("Prywatność") {
+                drobne("""
+                    Historia jest zaszyfrowana, klucz leży w Pęku kluczy tego Maca i nic nie jest wysyłane. \
+                    Haseł z menedżerów haseł program nie zapisuje. Klucze dostępowe i numery kart zasłania \
+                    i usuwa po godzinie.
+                    """)
+                PomijaneProgramy(programy: $store.pomijane)
+                Button("Wyczyść historię…") { czyszczenie = true }
+                    .confirmationDialog("Wyczyścić całą historię kopiowania?", isPresented: $czyszczenie) {
+                        Button("Wyczyść", role: .destructive) { HistoriaSchowka.shared.wyczysc() }
+                        Button("Anuluj", role: .cancel) {}
+                    } message: { Text("Ulubione zostaną. Reszty nie da się przywrócić.") }
+            }
+
+            section("Wklejanie") {
+                HStack {
+                    Text("Wklej jeden raz bez formatowania")
+                    KeyRecorder(combo: store.skrotCzysty) { store.skrotCzysty = $0 }
                 }
+                Toggle("⌘V zawsze wkleja bez formatowania", isOn: $store.wklejajCzysty)
+                Toggle("Przycinaj spacje i puste wiersze na końcach", isOn: $store.wklejajPrzycinaj)
+                Toggle("Usuwaj z linków doczepki śledzące (utm_…, fbclid)", isOn: $store.wklejajBezDoczepek)
+                drobne("Zmienia się tylko to, co wklejasz. Skopiowana tabelka dalej ma swoje formatowanie.")
             }
         }
+    }
+
+    private func drobne(_ tekst: String) -> some View {
+        Text(tekst).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     // MARK: Zrzuty
@@ -883,7 +878,7 @@ struct SettingsView: View {
                         get: { Double(store.screenshotMaxPixels) },
                         set: { store.screenshotMaxPixels = Int($0) }
                     ), in: 800...4000, step: 100)
-                    Text("Najpierw obniżana jest jakość, dopiero potem rozdzielczość — tekst na zrzucie zostaje czytelny.")
+                    Text("Najpierw obniżana jest jakość, dopiero potem rozdzielczość, więc tekst na zrzucie zostaje czytelny.")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -912,7 +907,7 @@ struct SettingsView: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Przypisz skrót do aplikacji")
                 .font(.system(size: 13, weight: .semibold))
-            Text("Pierwsze wciśnięcie przenosi do aplikacji, kolejne krążą po jej oknach. Jeśli aplikacja nie działa — zostanie uruchomiona.")
+            Text("Pierwsze wciśnięcie przenosi do aplikacji, kolejne krążą po jej oknach. Jeśli aplikacja nie działa, zostanie uruchomiona.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1062,13 +1057,13 @@ struct SettingsView: View {
                 opis = "Karty tej przeglądarki mogą trafiać na listę okien."
             case .odmowa:
                 stan = .brak
-                opis = "Odmowa w Ustawieniach systemowych — karty się nie pokażą, zostaną same okna przeglądarki."
+                opis = "Odmowa w Ustawieniach systemowych. Karty się nie pokażą, zostaną same okna przeglądarki."
             case .niePytano:
                 stan = .nieznana
-                opis = "System jeszcze nie pytał — zapyta przy pierwszej próbie odczytania kart."
+                opis = "System jeszcze nie pytał. Zapyta przy pierwszej próbie odczytania kart."
             case .nieDziala:
                 stan = .nieznana
-                opis = "Program nie odpowiada — nie ma o co pytać."
+                opis = "Program nie działa, więc nie ma kogo zapytać."
             case .blad(let kod):
                 stan = .nieznana
                 opis = "System odpowiedział błędem \(kod)."
@@ -1164,5 +1159,42 @@ struct SettingsView: View {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .fill(Color.primary.opacity(0.045))
         )
+    }
+}
+
+/// Lista programow, z ktorych historia nic nie zapisuje: ikona, nazwa i jedno klikniecie, zeby wrocily.
+private struct PomijaneProgramy: View {
+    @Binding var programy: [String]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ForEach(programy, id: \.self) { id in
+                HStack(spacing: 8) {
+                    let adres = NSWorkspace.shared.urlForApplication(withBundleIdentifier: id)
+                    Image(nsImage: NSWorkspace.shared.icon(forFile: adres?.path ?? "/Applications"))
+                        .resizable().frame(width: 20, height: 20)
+                    Text(adres?.deletingPathExtension().lastPathComponent ?? id)
+                    Spacer()
+                    Button { programy.removeAll { $0 == id } } label: {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .bold)).foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Znów zapisuj z tego programu")
+                }
+            }
+            Button("Nie zapisuj z programu…", action: wybierz)
+        }
+    }
+
+    private func wybierz() {
+        let okno = NSOpenPanel()
+        okno.directoryURL = URL(fileURLWithPath: "/Applications")
+        okno.allowedContentTypes = [.application]
+        okno.allowsMultipleSelection = true
+        okno.prompt = "Nie zapisuj"
+        guard okno.runModal() == .OK else { return }
+        for adres in okno.urls {
+            if let id = Bundle(url: adres)?.bundleIdentifier, !programy.contains(id) { programy.append(id) }
+        }
     }
 }

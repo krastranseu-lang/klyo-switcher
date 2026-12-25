@@ -533,8 +533,12 @@ enum SkrotyBiurekSystemu {
 
     /// Prosi SYSTEM o przejscie na biurko o danym numerze (jak w Mission Control).
     /// `false`, gdy skrot dla tego numeru nie jest wlaczony - wtedy nic nie wysylamy.
+    ///
+    /// Kolejnosc zdarzen jest zachowana przez system, wiec miedzy nimi wystarcza mgnienie.
+    /// `spokojnie` wraca do dawnych, dluzszych przerw - to druga proba, gdy pierwsza nie
+    /// zmienila biurka.
     @discardableResult
-    static func przejdzNaBiurko(numer: Int) -> Bool {
+    static func przejdzNaBiurko(numer: Int, spokojnie: Bool = false) -> Bool {
         guard numer >= 1, numer <= kodyCyfr.count, wlaczony(numer: numer) else { return false }
         let zrodlo = CGEventSource(stateID: .combinedSessionState)
         guard let controlDol = CGEvent(keyboardEventSource: zrodlo, virtualKey: klawiszControl, keyDown: true),
@@ -551,17 +555,18 @@ enum SkrotyBiurekSystemu {
         for zdarzenie in [controlDol, cyfraDol, cyfraGora, controlGora] {
             Wklejanie.oznacz(zdarzenie)
         }
+        let przerwa = spokojnie ? 0.05 : 0.012
         controlDol.post(tap: .cghidEventTap)
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + przerwa) {
             cyfraDol.post(tap: .cghidEventTap)
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.04) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + max(0.03, przerwa)) {
                 cyfraGora.post(tap: .cghidEventTap)
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + przerwa) {
                     controlGora.post(tap: .cghidEventTap)
                 }
             }
         }
-        DziennikBiurek.zapisz("prosba do systemu: Ctrl+\(numer) (Przelacz na Biurko \(numer))")
+        DziennikBiurek.zapisz("prosba do systemu: Ctrl+\(numer)\(spokojnie ? " (druga proba)" : "")")
         return true
     }
 }

@@ -141,7 +141,8 @@ final class ToastPresenter {
             context.duration = 0.22
             panel.animator().alphaValue = 0
         }, completionHandler: { [weak self] in
-            guard let self, let panel = self.panel else { return }
+            // W czasie gasniecia mogl pojawic sie nastepny komunikat.
+            guard let self, self.hideTimer == nil, let panel = self.panel else { return }
             panel.orderOut(nil)
             panel.contentView = nil
             panel.close()
